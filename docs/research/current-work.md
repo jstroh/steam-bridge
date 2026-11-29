@@ -12,6 +12,86 @@ Standing architecture decisions live in the
 
 ## Active goal
 
+Prepare a separate 0.4.20 source candidate for native Windows menu geometry.
+An ordinary caption move and exact inverse restored the original client and
+outer geometry, but the native MENU rectangle remained half the client width.
+This is a retained failure; successful earlier constrained-menu proof does not
+qualify this different transition. The proposed correction centralizes the
+existing target-width non-client calculation and follows it with one calculation
+at the current actual outer rectangle. Owner-thread and reentrancy guards reject
+unmeasurable or changing state. A present setter with supported PMv2 requires
+the complete coherent measurement capability set. Partial supported-modern sets
+are explicitly unavailable before target calculation or any minimum result, even
+when context entry might succeed; missing metrics cannot waive setter failure or
+mix system DPI with PMv2 physical geometry. The complete modern path requires
+successful context entry, window-context readback and positive actual window DPI.
+A missing setter or unsupported/unavailable PMv2 capability retains the original
+same-caller legacy policy. Only an absent legacy window-DPI export uses labelled
+system-derived DPI; a present getter returning zero is a failure. Minimum entry
+checks policy/context and the checked DPI reading before all result paths,
+including no-menu and failed-adjustment fallbacks, without acquiring probe TLS.
+Both calculations use the same policy and current HWND. If minimum measurement
+fails, only a stable current size already satisfying both minima in that policy
+may provide the conservative tracking floor. Legacy policy is not verified
+physical PMv2 geometry. Target wrapping is preserved; presenter/copy/scheduling
+behavior is unchanged.
+
+The R4 compatibility correction preserves the intentional optional-DPI Windows
+10 path in `WIN10-NATIVE-LOADER-001`, including exports-present systems without
+PMv2 support. All five supplied postimages matched before formatting. Candidate
+version 0.4.20 was absent from the normal remote tag and registry queries at
+preparation; no commit, tag, signing, publication or consumer adoption occurred.
+
+On exact pre-format R4, JavaScript syntax, five focused source tests, the full
+JavaScript suite (574 passed, three skipped), API coverage, TypeScript, supported
+platforms, pinned npm 11.17.0 and pinned/latest Electron 45.5.0 checks passed.
+The formatter check failed on four normal formatting hunks in the two Rust
+files. Only those hunks were applied; formatter and all five affected source
+tests then passed. The full suite and other gates are retained pre-format
+results, not relabeled as reruns. Earlier V3/FINAL2 failures and checks remain
+historical evidence. No dependencies were reinstalled for R4; the earlier locked
+`npm ci --ignore-scripts` installed 410 packages and audited 415 with zero
+vulnerabilities. Source/privacy/whitespace checks and unchanged-file inventory
+remain required on the final combined candidate.
+
+Native compilation, Rust policy tests and native loading are not run locally:
+the retained Code Integrity 3077/3033 refusal remains controlling. Normal
+exact-source CI, new signed cross-platform artifacts, affected menu-transition
+and minimum-size proof, and actual legacy-host outcomes remain required.
+Source checks cannot qualify runtime geometry or minimum enforcement.
+
+Separately, an unchanged signed consumer's ordinary action comparison retained
+native median FPS 53.05 after caption Minimize/Escape, 59.9 after one client
+click and observed stop, then 53.35 after caption Minimize/Escape again. The
+fully contained blocks had 29/48, 0/49 and 31/50 native intervals below the
+unchanged 57 FPS floor. The client click caused movement before stopping and
+changed world position; physical pointer coordinates were not retained. This
+is action-correlated failure evidence, not current tooltip causality or a menu,
+FPS or original-player-crash cure. Preserve all adverse and transition rows.
+The earlier known caption-tooltip evidence remains limited to its own source
+and trace. See `WIN-MENU-CONSTRAINED-GEOMETRY-001` and the hybrid recovery
+reconciliation in the findings ledger.
+
+A later unchanged-consumer keyboard-versus-caption comparison retained native
+medians 59.9 after a safe client click and observed stop, 59.9 after observed
+System Menu keyboard Minimize/Escape without another client click, and 53.7
+after caption Minimize/Escape. Fully contained intervals below 57 FPS were
+0/50, 0/50 and 32/51. Successful physical-cursor boundary reads matched between
+the first two blocks and differed in the caption block; they do not establish
+continuous stationarity. Native rectangle diagnostics are caller-context
+dependent and forwarded without scaling, so no physical client/chrome-region
+join or fixed DPI conversion is established. The caption action and following
+state read shared one failed tool call reporting a minimized window; the
+individual failing subcall and input mechanism remain unknown. All seven phases
+and natural game/actor exit, private-job empty and stream/resource cleanup
+completed. Retain the original failures, mixed/transition rows and coordinate
+limits; this is action association, not a tooltip cause, FPS cure or menu-repair
+qualification. The six code/test/version paths remain the five-reviewed source
+candidate; this documentation-only refresh requires supplemental exact review
+before source integration. No commit, push, tag or new CI is claimed.
+
+### Retained 0.4.19 source and local-check history
+
 Prepare a separate 0.4.19 source candidate for a Windows restore transient.
 The existing positive-rectangle decision now rejects raw zero or negative
 client extents before render_surface's own synchronization, swapchain resizing

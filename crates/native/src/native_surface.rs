@@ -1566,9 +1566,10 @@ mod windows {
         SharedTextureImportSubmission, WindowsD3d11Renderer,
     };
     use crate::windows_dpi::{
-        adjust_window_rect_ex_for_dpi, dpi_for_system, dpi_for_window,
-        restore_thread_dpi_awareness, set_thread_per_monitor_v2, system_metrics_for_dpi,
-        system_parameters_info_for_dpi, window_is_per_monitor_v2, DPI_AWARENESS_CONTEXT,
+        adjust_window_rect_ex_for_dpi, dpi_for_system, dpi_for_window, menu_geometry_dpi,
+        menu_geometry_dpi_policy, menu_geometry_scope_is_usable, restore_thread_dpi_awareness,
+        set_thread_per_monitor_v2, system_metrics_for_dpi, system_parameters_info_for_dpi,
+        window_is_per_monitor_v2, MenuGeometryDpi, MenuGeometryDpiPolicy, DPI_AWARENESS_CONTEXT,
     };
     use once_cell::sync::Lazy;
     use serde::{Deserialize, Serialize};
@@ -1607,7 +1608,8 @@ mod windows {
     };
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::System::Threading::{
-        OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
+        GetCurrentThreadId, OpenProcess, QueryFullProcessImageNameW,
+        PROCESS_QUERY_LIMITED_INFORMATION,
     };
     use windows_sys::Win32::UI::Accessibility::{MSAAMENUINFO, MSAA_MENU_SIG};
     use windows_sys::Win32::UI::Controls::{
@@ -5898,6 +5900,22 @@ mod windows {
         ))
     }
 
+    fn current_minimum_track_floor(
+        outer: RECT,
+        client: RECT,
+        minimum_client: (i32, i32),
+    ) -> Option<(i32, i32)> {
+        let outer_size = positive_rect_size(outer)?;
+        let client_size = positive_rect_size(client)?;
+        (minimum_client.0 > 0
+            && minimum_client.1 > 0
+            && outer_size.0 >= client_size.0
+            && outer_size.1 >= client_size.1
+            && client_size.0 >= minimum_client.0
+            && client_size.1 >= minimum_client.1)
+            .then_some(outer_size)
+    }
+
     fn minimum_track_outer_size(
         adjusted: RECT,
         menu_client_top: Option<i32>,
@@ -5913,6 +5931,141 @@ mod windows {
         *WINDOW_GEOMETRY_DIAGNOSTICS
             .lock()
             .expect("Steam overlay window geometry diagnostic lock poisoned") = Some(diagnostics);
+    }
+
+    std::thread_local! {
+        static MENU_GEOMETRY_PROBE_ACTIVE: std::cell::Cell<bool> =
+            const { std::cell::Cell::new(false) };
+    }
+
+    struct MenuGeometryProbeGuard;
+
+    impl MenuGeometryProbeGuard {
+        fn enter() -> Option<Self> {
+            MENU_GEOMETRY_PROBE_ACTIVE.with(|active| {
+                if active.get() {
+                    None
+                } else {
+                    active.set(true);
+                    Some(Self)
+                }
+            })
+        }
+    }
+
+    impl Drop for MenuGeometryProbeGuard {
+        fn drop(&mut self) {
+            MENU_GEOMETRY_PROBE_ACTIVE.with(|active| active.set(false));
+        }
+    }
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    struct MenuGeometryState {
+        generation: u64,
+        menu: usize,
+        style: u32,
+        ex_style: u32,
+        dpi: MenuGeometryDpi,
+        dpi_policy: MenuGeometryDpiPolicy,
+        outer: [i32; 4],
+    }
+
+    impl MenuGeometryState {
+        unsafe fn read(hwnd: HWND) -> Option<Self> {
+            let dpi_policy = menu_geometry_dpi_policy();
+            if dpi_policy == MenuGeometryDpiPolicy::Unavailable
+                || IsWindow(hwnd) == 0
+                || GetWindowThreadProcessId(hwnd, ptr::null_mut()) != GetCurrentThreadId()
+                || IsIconic(hwnd) != 0
+                || (dpi_policy == MenuGeometryDpiPolicy::PerMonitorV2
+                    && !window_is_per_monitor_v2(hwnd))
+            {
+                return None;
+            }
+            let menu = GetMenu(hwnd) as usize;
+            let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
+            let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
+            let dpi = menu_geometry_dpi(hwnd)?;
+            let outer = read_window_rect(hwnd)?;
+            positive_rect_size(outer)?;
+            if outer.left == -32000 && outer.top == -32000 {
+                return None;
+            }
+            Some(Self {
+                generation: NEXT_SURFACE_INSTANCE_GENERATION.load(Ordering::Relaxed),
+                menu,
+                style,
+                ex_style,
+                dpi,
+                dpi_policy,
+                outer: [outer.left, outer.top, outer.right, outer.bottom],
+            })
+        }
+    }
+
+    unsafe fn measure_menu_client_top(
+        hwnd: HWND,
+        adjusted: RECT,
+        menu: HMENU,
+        style: u32,
+        ex_style: u32,
+        dpi: u32,
+    ) -> Result<i32, &'static str> {
+        let _probe = MenuGeometryProbeGuard::enter()
+            .ok_or("Native overlay host menu geometry calculation was reentrant")?;
+        let dpi_policy = menu_geometry_dpi_policy();
+        let dpi_awareness = match dpi_policy {
+            MenuGeometryDpiPolicy::PerMonitorV2 => ThreadDpiAwarenessGuard::per_monitor_v2(),
+            MenuGeometryDpiPolicy::Legacy => ThreadDpiAwarenessGuard {
+                previous: ptr::null_mut(),
+            },
+            MenuGeometryDpiPolicy::Unavailable => {
+                return Err("Native overlay host menu geometry capabilities were incomplete");
+            }
+        };
+        if !menu_geometry_scope_is_usable(dpi_policy, !dpi_awareness.previous.is_null()) {
+            return Err("Failed to enter the native overlay host menu geometry DPI context");
+        }
+        let before = MenuGeometryState::read(hwnd)
+            .ok_or("Native overlay host menu geometry was not measurable")?;
+        if before.menu != menu as usize
+            || before.style != style
+            || before.ex_style != ex_style
+            || before.dpi.value() != dpi
+            || before.dpi_policy != dpi_policy
+        {
+            return Err("Native overlay host menu geometry changed before calculation");
+        }
+
+        let mut target = adjusted;
+        target.bottom = 0x7fff;
+        let target_result =
+            SendMessageW(hwnd, WM_NCCALCSIZE, 0, &mut target as *mut RECT as LPARAM);
+        let current = MenuGeometryState::read(hwnd).ok_or(
+            "Failed to inspect current native overlay host menu geometry after calculation",
+        )?;
+        if current.generation != before.generation {
+            return Err("Native overlay host changed during menu geometry calculation");
+        }
+        let mut actual = RECT {
+            left: current.outer[0],
+            top: current.outer[1],
+            right: current.outer[2],
+            bottom: current.outer[3],
+        };
+        let restore_result =
+            SendMessageW(hwnd, WM_NCCALCSIZE, 0, &mut actual as *mut RECT as LPARAM);
+        let after = MenuGeometryState::read(hwnd)
+            .ok_or("Failed to inspect native overlay host menu geometry after recalculation")?;
+        if before != current || current != after {
+            return Err("Native overlay host menu geometry changed during calculation");
+        }
+        if target_result != 0 || restore_result != 0 {
+            return Err(
+                "Native overlay host menu geometry calculation returned an unexpected result",
+            );
+        }
+        Ok(target.top)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -5939,7 +6092,8 @@ mod windows {
         };
         let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
         let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
-        let has_menu = i32::from(!GetMenu(hwnd).is_null());
+        let menu = GetMenu(hwnd);
+        let has_menu = i32::from(!menu.is_null());
         if adjust_window_rect_ex_for_dpi(&mut adjusted, style, has_menu, ex_style, dpi) == 0 {
             adjusted = RECT {
                 left: 0,
@@ -5949,17 +6103,15 @@ mod windows {
             };
         }
         let adjust_estimate = adjusted;
+        let mut menu_probe_error = None;
         if has_menu != 0 {
-            let mut nc_calc_probe = adjusted;
-            nc_calc_probe.bottom = 0x7fff;
-            SendMessageW(
-                hwnd,
-                WM_NCCALCSIZE,
-                0,
-                &mut nc_calc_probe as *mut RECT as LPARAM,
-            );
-            if let Some(wrapped) = apply_menu_wrap_estimate(adjusted, nc_calc_probe.top) {
-                adjusted = wrapped;
+            match measure_menu_client_top(hwnd, adjusted, menu, style, ex_style, dpi) {
+                Ok(client_top) => {
+                    if let Some(wrapped) = apply_menu_wrap_estimate(adjusted, client_top) {
+                        adjusted = wrapped;
+                    }
+                }
+                Err(error) => menu_probe_error = Some(error),
             }
         }
         let nc_calc_estimate = adjusted;
@@ -6021,7 +6173,10 @@ mod windows {
             final_residual,
             draw_menu_bar_result,
             success: false,
-            error: Some(reason.to_owned()),
+            error: Some(match menu_probe_error {
+                Some(error) => format!("{reason}; {error}"),
+                None => reason.to_owned(),
+            }),
         };
         let compact = diagnostics.compact();
         record_window_geometry_diagnostics(diagnostics);
@@ -6065,7 +6220,8 @@ mod windows {
         };
         let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
         let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
-        let has_menu = i32::from(!GetMenu(hwnd).is_null());
+        let menu = GetMenu(hwnd);
+        let has_menu = i32::from(!menu.is_null());
         if adjust_window_rect_ex_for_dpi(&mut adjusted, style, has_menu, ex_style, dpi) == 0 {
             return Err(Error::from_reason(
                 "Failed to estimate the native overlay host outer geometry",
@@ -6073,15 +6229,9 @@ mod windows {
         }
         let adjust_estimate = adjusted;
         if has_menu != 0 {
-            let mut nc_calc_probe = adjusted;
-            nc_calc_probe.bottom = 0x7fff;
-            SendMessageW(
-                hwnd,
-                WM_NCCALCSIZE,
-                0,
-                &mut nc_calc_probe as *mut RECT as LPARAM,
-            );
-            adjusted = apply_menu_wrap_estimate(adjusted, nc_calc_probe.top).ok_or_else(|| {
+            let client_top = measure_menu_client_top(hwnd, adjusted, menu, style, ex_style, dpi)
+                .map_err(|reason| Error::from_reason(reason))?;
+            adjusted = apply_menu_wrap_estimate(adjusted, client_top).ok_or_else(|| {
                 Error::from_reason("Native overlay host menu geometry overflowed")
             })?;
         }
@@ -6353,13 +6503,12 @@ mod windows {
 
     unsafe fn minimum_window_track_size(hwnd: HWND) -> Option<(i32, i32)> {
         let _dpi_awareness = ThreadDpiAwarenessGuard::per_monitor_v2();
+        let dpi_policy = menu_geometry_dpi_policy();
+        if !menu_geometry_scope_is_usable(dpi_policy, !_dpi_awareness.previous.is_null()) {
+            return None;
+        }
         let (client_width, client_height) = standalone_min_client_size()?;
-        let window_dpi = dpi_for_window(hwnd);
-        let dpi = if window_dpi == 0 {
-            dpi_for_system().max(96)
-        } else {
-            window_dpi.max(96)
-        };
+        let dpi = menu_geometry_dpi(hwnd)?.value().max(96);
         let target_client_width = logical_pixels_to_physical(client_width, dpi);
         let target_client_height = logical_pixels_to_physical(client_height, dpi);
         let mut adjusted = RECT {
@@ -6370,18 +6519,44 @@ mod windows {
         };
         let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
         let ex_style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
-        let has_menu = i32::from(!GetMenu(hwnd).is_null());
+        let menu = GetMenu(hwnd);
+        let has_menu = i32::from(!menu.is_null());
         if adjust_window_rect_ex_for_dpi(&mut adjusted, style, has_menu, ex_style, dpi) != 0 {
             let menu_client_top = if has_menu != 0 {
-                let mut nc_calc_probe = adjusted;
-                nc_calc_probe.bottom = 0x7fff;
-                SendMessageW(
-                    hwnd,
-                    WM_NCCALCSIZE,
-                    0,
-                    &mut nc_calc_probe as *mut RECT as LPARAM,
-                );
-                Some(nc_calc_probe.top)
+                match measure_menu_client_top(hwnd, adjusted, menu, style, ex_style, dpi) {
+                    Ok(client_top) => Some(client_top),
+                    Err(_) => {
+                        let dpi_policy = menu_geometry_dpi_policy();
+                        if !menu_geometry_scope_is_usable(
+                            dpi_policy,
+                            !_dpi_awareness.previous.is_null(),
+                        ) {
+                            return None;
+                        }
+                        let current = MenuGeometryState::read(hwnd)?;
+                        let current_minimum = standalone_min_client_size()?;
+                        let current_client = read_client_rect(hwnd)?;
+                        if current.dpi_policy != dpi_policy
+                            || MenuGeometryState::read(hwnd) != Some(current)
+                            || standalone_min_client_size() != Some(current_minimum)
+                        {
+                            return None;
+                        }
+                        return current_minimum_track_floor(
+                            RECT {
+                                left: current.outer[0],
+                                top: current.outer[1],
+                                right: current.outer[2],
+                                bottom: current.outer[3],
+                            },
+                            current_client,
+                            (
+                                logical_pixels_to_physical(current_minimum.0, current.dpi.value()),
+                                logical_pixels_to_physical(current_minimum.1, current.dpi.value()),
+                            ),
+                        );
+                    }
+                }
             } else {
                 None
             };
@@ -6508,8 +6683,8 @@ mod windows {
     mod tests {
         use super::{
             apply_menu_wrap_estimate, centered_window_rect, clamp_client_size_to_minimum,
-            clamp_outer_rect_to_work_area, corrected_outer_size, geometry_residual,
-            geometry_satisfies_constraints, logical_pixels_to_physical,
+            clamp_outer_rect_to_work_area, corrected_outer_size, current_minimum_track_floor,
+            geometry_residual, geometry_satisfies_constraints, logical_pixels_to_physical,
             menu_text_without_mnemonics, minimum_menu_dpi, minimum_track_outer_size,
             normalize_windows_display_refresh_rate, overlay_close_key_requested,
             physical_pixels_to_logical, positive_rect_size, rect_from_position_size,
@@ -6754,6 +6929,30 @@ mod windows {
                 minimum_track_outer_size(adjusted, Some(23)),
                 Some((656, 542))
             );
+        }
+
+        #[test]
+        fn unavailable_menu_measurement_preserves_only_a_verified_current_minimum() {
+            let outer = rect_from_position_size(151, 96, 1618, 972).unwrap();
+            let client = rect_from_position_size(0, 0, 1600, 900).unwrap();
+            assert_eq!(
+                current_minimum_track_floor(outer, client, (800, 600)),
+                Some((1618, 972))
+            );
+            for minimum in [(1601, 600), (800, 901), (0, 600), (800, 0)] {
+                assert!(current_minimum_track_floor(outer, client, minimum).is_none());
+            }
+            let invalid_outer = RECT {
+                left: i32::MIN,
+                top: 0,
+                right: i32::MAX,
+                bottom: 972,
+            };
+            let empty_client = RECT { right: 0, ..client };
+            let too_small_outer = rect_from_position_size(0, 0, 1599, 972).unwrap();
+            assert!(current_minimum_track_floor(invalid_outer, client, (800, 600)).is_none());
+            assert!(current_minimum_track_floor(outer, empty_client, (800, 600)).is_none());
+            assert!(current_minimum_track_floor(too_small_outer, client, (800, 600)).is_none());
         }
 
         #[test]

@@ -275,6 +275,7 @@ test("Windows native surface resolves optional DPI APIs without blacklisting OS 
     "AreDpiAwarenessContextsEqual",
     "GetDpiForSystem",
     "GetDpiForWindow",
+    "IsValidDpiAwarenessContext",
     "GetSystemMetricsForDpi",
     "GetWindowDpiAwarenessContext",
     "SetThreadDpiAwarenessContext",
@@ -283,10 +284,17 @@ test("Windows native surface resolves optional DPI APIs without blacklisting OS 
 
   assert.doesNotMatch(
     surfaceSource,
-    /Win32::UI::HiDpi::[\s\S]*?(?:GetDpiForWindow|SetThreadDpiAwarenessContext)/u
+    /Win32::UI::HiDpi::[\s\S]*?(?:GetDpiForWindow|SetThreadDpiAwarenessContext|IsValidDpiAwarenessContext)/u
   );
   assert.match(dpiSource, /GetModuleHandleW/u);
   assert.match(dpiSource, /GetProcAddress/u);
+  assert.doesNotMatch(dpiSource, /use\s+windows_sys::Win32::UI::HiDpi::[^;]*(?:GetDpiForWindow|SetThreadDpiAwarenessContext|IsValidDpiAwarenessContext)[^;]*;/u);
+  assert.match(dpiSource, /select_menu_geometry_dpi_policy\(optional_exports, supported\)/u);
+  assert.match(dpiSource, /if !optional_exports\[6\] \|\| per_monitor_v2_supported != Some\(true\)/u);
+  assert.match(dpiSource, /else if optional_exports\.into_iter\(\)\.all\(\|available\| available\)[\s\S]*?MenuGeometryDpiPolicy::PerMonitorV2[\s\S]*?MenuGeometryDpiPolicy::Unavailable/u);
+  assert.match(dpiSource, /Some\(function\) => menu_geometry_dpi_reading\(Some\(function\(hwnd\)\), 0\)/u);
+  assert.match(dpiSource, /None => menu_geometry_dpi_reading\(None, dpi_for_system\(\)\)/u);
+  assert.match(dpiSource, /Some\(0\) => None/u);
   for (const functionName of post1607Functions) {
     assert.match(dpiSource, new RegExp(`b"${functionName}\\\\0"`, "u"));
   }
@@ -1444,7 +1452,7 @@ test("Windows standalone D3D host uses native chrome, app menus, and high-refres
   assert.match(source, /AppendMenuW\(/);
   assert.match(source, /SetMenu\(surface\.hwnd, attached_menu_handle\)/);
   assert.match(source, /WM_COMMAND => "menuCommand"/);
-  assert.match(source, /i32::from\(!GetMenu\(hwnd\)\.is_null\(\)\)/);
+  assert.match(source, /let menu = GetMenu\(hwnd\);\s*let has_menu = i32::from\(!menu\.is_null\(\)\)/);
   assert.match(source, /set_thread_per_monitor_v2\(\)/);
   assert.match(source, /unsafe fn inherit_foreground_keyboard_layout\(\)/);
   assert.match(source, /GetWindowThreadProcessId\(foreground, ptr::null_mut\(\)\)/);
@@ -1483,8 +1491,60 @@ test("Windows standalone D3D host uses native chrome, app menus, and high-refres
   assert.match(source, /GetMenuBarInfo\(/);
   assert.match(source, /let _dpi_awareness = ThreadDpiAwarenessGuard::per_monitor_v2\(\);[\s\S]*?let client = read_client_rect\(surface\.hwnd\)/);
   assert.match(source, /let draw_menu_bar_result = DrawMenuBar\(surface\.hwnd\) != 0;/);
-  assert.match(source, /SendMessageW\([\s\S]*?WM_NCCALCSIZE/);
-  assert.match(source, /unsafe fn minimum_window_track_size[\s\S]*?ThreadDpiAwarenessGuard::per_monitor_v2\(\)[\s\S]*?adjust_window_rect_ex_for_dpi[\s\S]*?WM_NCCALCSIZE[\s\S]*?return minimum_track_outer_size/);
+  const menuProbeStart = source.indexOf("    unsafe fn measure_menu_client_top(");
+  const menuProbeEnd = source.indexOf("    #[allow(clippy::too_many_arguments)]", menuProbeStart);
+  assert.ok(menuProbeStart >= 0 && menuProbeEnd > menuProbeStart);
+  const menuProbe = source.slice(menuProbeStart, menuProbeEnd);
+  assert.equal((source.match(/SendMessageW\(\s*hwnd,\s*WM_NCCALCSIZE\b/g) || []).length, 2);
+  assert.equal((source.match(/\bmeasure_menu_client_top\(/g) || []).length, 4);
+  assert.match(menuProbe, /MenuGeometryProbeGuard::enter\(\)/);
+  assert.match(menuProbe, /MenuGeometryDpiPolicy::PerMonitorV2 => ThreadDpiAwarenessGuard::per_monitor_v2\(\)/);
+  assert.match(menuProbe, /MenuGeometryDpiPolicy::Legacy => ThreadDpiAwarenessGuard \{\s*previous: ptr::null_mut\(\)/);
+  assert.match(menuProbe, /menu_geometry_scope_is_usable\(dpi_policy, !dpi_awareness\.previous\.is_null\(\)\)/);
+  assert.match(menuProbe, /let mut target = adjusted;\s*target\.bottom = 0x7fff;/);
+  assert.match(menuProbe, /SendMessageW\(hwnd, WM_NCCALCSIZE, 0, &mut target/);
+  assert.match(menuProbe, /left: current\.outer\[0\],[\s\S]*?bottom: current\.outer\[3\]/);
+  assert.match(menuProbe, /SendMessageW\(hwnd, WM_NCCALCSIZE, 0, &mut actual/);
+  let previousMenuStage = -1;
+  for (const stage of [
+    "let target_result",
+    "let current = MenuGeometryState::read(hwnd)",
+    "let restore_result",
+    "let after = MenuGeometryState::read(hwnd)",
+    "if before != current || current != after",
+    "Ok(target.top)"
+  ]) {
+    const currentStage = menuProbe.indexOf(stage);
+    assert.ok(currentStage > previousMenuStage, stage);
+    previousMenuStage = currentStage;
+  }
+  assert.doesNotMatch(menuProbe, /SURFACE\s*\.\s*lock|DrawMenuBar|SetWindowPos/);
+  assert.match(source, /GetWindowThreadProcessId\(hwnd, ptr::null_mut\(\)\) != GetCurrentThreadId\(\)/);
+  assert.match(source, /if dpi_policy == MenuGeometryDpiPolicy::Unavailable[\s\S]*?let dpi = menu_geometry_dpi\(hwnd\)\?;/);
+  assert.match(menuProbe, /MenuGeometryDpiPolicy::Unavailable =>[\s\S]*?return Err/);
+  assert.match(source, /dpi: MenuGeometryDpi,\s*dpi_policy: MenuGeometryDpiPolicy/);
+  assert.match(source, /dpi_policy == MenuGeometryDpiPolicy::PerMonitorV2\s*&& !window_is_per_monitor_v2\(hwnd\)/);
+  for (const [name, next] of [
+    ["record_menu_transaction_failure", "    fn geometry_failure("],
+    ["resize_window_for_client_size", "    fn logical_pixels_to_physical("],
+    ["minimum_window_track_size", "    unsafe fn reconcile_standalone_window_with_work_area("]
+  ]) {
+    const start = source.indexOf("    unsafe fn " + name + "(");
+    const end = source.indexOf(next, start);
+    assert.ok(start >= 0 && end > start, name);
+    const body = source.slice(start, end);
+    assert.match(body, /if has_menu != 0[\s\S]*?measure_menu_client_top\(/);
+    assert.doesNotMatch(body, /WM_NCCALCSIZE/);
+    if (name === "minimum_window_track_size") {
+      assert.match(body, /Ok\(client_top\) => Some\(client_top\)/);
+      assert.match(body, /Err\(_\)[\s\S]*?MenuGeometryState::read\(hwnd\)[\s\S]*?standalone_min_client_size\(\)[\s\S]*?read_client_rect\(hwnd\)/);
+      assert.match(body, /MenuGeometryState::read\(hwnd\) != Some\(current\)[\s\S]*?standalone_min_client_size\(\) != Some\(current_minimum\)/);
+      assert.match(body, /return current_minimum_track_floor\([\s\S]*?logical_pixels_to_physical\(current_minimum\.1, current\.dpi\.value\(\)\)/);
+      assert.match(body, /return minimum_track_outer_size\(adjusted, menu_client_top\)/);
+    } else {
+      assert.match(body, /apply_menu_wrap_estimate\(adjusted, client_top\)/);
+    }
+  }
   assert.match(source, /clamp_outer_rect_to_work_area\(preferred_outer, work_area\)/);
   assert.match(source, /if residual_requires_correction\(clamp_plan, residual\)/);
   assert.match(source, /!clamp\.width_clamped && !residual_axis_within_tolerance\(residual\.width\)/);
