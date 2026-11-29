@@ -49,6 +49,12 @@ and zero-vulnerability lock audit pass on the fixture candidate. The original
 CI platform checks and dependency audit all passed; only its latest prerequisite
 failed and downstream Node jobs were skipped. New exact-final review and
 source/tag authorization remain required before another source push or build tag.
+A separate local native:check exited 101: Code Integrity events 3077/3033
+blocked rustc loading a generated tokio_macros DLL. Preserve that refusal;
+do not rename, relocate, re-sign, change protections or retry an equivalent
+route. Full native tests passed in the same candidate, and the unchanged
+native source had passed all three original CI platform checks. This does
+not turn the blocked local check into a pass; exact new CI remains required.
 The immutable 0.4.18 native candidate and publishing-tools tag are preserved.
 The following publication checkpoint is retained context, not authorization
 to rebuild, replace, retag or publish those artifacts.
