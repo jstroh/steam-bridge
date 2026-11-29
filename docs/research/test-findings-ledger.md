@@ -1,10 +1,35 @@
 # Test Findings Ledger
 
-Last reviewed: 2026-11-18
+Last reviewed: 2026-11-29
 
 This is the fast index for deciding whether a live, manual, expensive, negative,
 or environment-sensitive experiment should be run again. Detailed artifact
 history remains in the linked platform documents.
+
+### WIN-RESTORE-ZERO-CLIENT-PRESENT-001 — OPEN
+
+A protected Windows x64 consumer's ordinary minimize/restore recording contains
+five consecutive sampled black-client/green-stripe frames at 15 FPS before the
+normal scene returns. Retained native events report a restored WM_SIZE with
+width 181 and height zero, followed by the normal client 13 ms later. Event
+dimensions are clamped to at least one, so the reported 181-by-one rectangle
+is not independent proof that the raw height was positive. Surrounding texture
+samples remain full-sized with no copy timeout or device loss; per-frame first
+post-restore texture and presentation dimensions were not retained. The exact
+cause and video-to-event clock alignment remain unproved.
+
+The separate 0.4.19 candidate uses the existing checked positive-rectangle
+decision before render_surface's own synchronization, resize and draw. An outer
+pump can still synchronize presentation state. It retains the valid surface for
+nonpositive client geometry, preserves iconic suspension and all positive
+sizes, and does not change copy scheduling, texture lifetime or input.
+Source/unit results are not a visual pass.
+
+**Repeat only when:** a new exact signed candidate carrying the reviewed guard
+and its unchanged affected controls is available under fresh device/account
+admission. Compare ordinary restore video and actual geometry with the retained
+failure; retain sampling limits and every failed result. Do not replay unrelated
+fixtures or infer a cure from a green build.
 
 ## Ledger Rules
 

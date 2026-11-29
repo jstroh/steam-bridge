@@ -1,6 +1,6 @@
 # Current Work Checkpoint
 
-Last reviewed: 2026-11-22 UTC
+Last reviewed: 2026-11-29 UTC
 
 This is the replace-in-place recovery checkpoint described in
 [`AGENTS.md`](../../AGENTS.md). Earlier checkpoints, from the 2026-07 release
@@ -11,6 +11,37 @@ Standing architecture decisions live in the
 [presenter plan](native-overlay-presenter-plan.md).
 
 ## Active goal
+
+Prepare a separate 0.4.19 source candidate for a Windows restore transient.
+The existing positive-rectangle decision now rejects raw zero or negative
+client extents before render_surface's own synchronization, swapchain resizing
+or drawing. The iconic path still synchronizes and suspends presentation;
+positive extents retain their existing behavior. An outer pump can still
+synchronize presentation state before calling render_surface; the guard preserves
+its dirty source flag rather than preventing all synchronization. Focused tests
+exercise the
+same production decision, including a restored 181-by-zero client and valid
+one-pixel dimensions. The source-flow assertion checks placement separately;
+helper unit tests alone do not prove no-present behavior. This is not a proven
+runtime cure. See
+`WIN-RESTORE-ZERO-CLIENT-PRESENT-001` in the findings ledger.
+
+Windows source checks pass: pinned npm/platform checks, API coverage, native
+format/check and lock-only audit (zero vulnerabilities). The full test gate
+passes 107 package/publisher checks, 574 JavaScript tests (three skipped), and
+124 Rust tests (13 ignored). Two focused raw-extent tests pass. The initial
+full gate exposed a stale iconic-branch source assertion; its updated assertion
+also checks the new guard before render_surface's own sync and resize.
+Canonical signing, cross-platform artifacts and real signed-product restore
+qualification remain pending. Local generated native bytes are not an immutable
+signed release artifact. The known native-Windows package-smoke Unix-fixture
+limitation remains deferred to the normal supported CI lane.
+
+The immutable 0.4.18 native candidate and publishing-tools tag are preserved.
+The following publication checkpoint is retained context, not authorization
+to rebuild, replace, retag or publish those artifacts.
+
+### Retained publication checkpoint
 
 Prepare a separate publishing-tools correction for the immutable `v0.4.18`
 candidate at `0c14556c3a18c0aaa1125aa2c2a273bfe0f5e9e0`. Its source, tag,

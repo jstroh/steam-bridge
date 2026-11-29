@@ -3630,8 +3630,8 @@ mod windows {
     }
 
     unsafe fn render_surface(surface: &mut NativeSurface) -> Result<(), Error> {
-        sync_presentation_state(surface)?;
         if IsIconic(surface.hwnd) != 0 {
+            sync_presentation_state(surface)?;
             if let WindowsSurfaceRenderer::D3d11 { renderer, .. } = &mut surface.renderer {
                 renderer.suspend_presentation();
             }
@@ -3641,8 +3641,10 @@ mod windows {
         if GetClientRect(surface.hwnd, &mut rect) == 0 {
             return Ok(());
         }
-        let width = (rect.right - rect.left).max(1);
-        let height = (rect.bottom - rect.top).max(1);
+        let Some((width, height)) = positive_rect_size(rect) else {
+            return Ok(());
+        };
+        sync_presentation_state(surface)?;
         let color = if surface.opaque {
             [0.0, 0.0, 0.0, 1.0]
         } else {
@@ -6515,6 +6517,36 @@ mod windows {
             set_standalone_logical_client_size, set_standalone_min_client_size,
             standalone_logical_client_size, standalone_min_client_size, OuterClampPlan, RECT,
         };
+
+        #[test]
+        fn presentation_rejects_nonpositive_raw_client_extents() {
+            for (width, height) in [(181, 0), (0, 900), (0, 0), (-1, 900), (1600, -1)] {
+                assert_eq!(
+                    positive_rect_size(RECT {
+                        left: 0,
+                        top: 0,
+                        right: width,
+                        bottom: height,
+                    }),
+                    None
+                );
+            }
+        }
+
+        #[test]
+        fn presentation_preserves_positive_raw_client_extents() {
+            for (width, height) in [(1600, 900), (800, 600), (181, 1), (1, 1)] {
+                assert_eq!(
+                    positive_rect_size(RECT {
+                        left: 0,
+                        top: 0,
+                        right: width,
+                        bottom: height,
+                    }),
+                    Some((width, height))
+                );
+            }
+        }
 
         #[test]
         fn alt_f4_closes_the_host_while_the_steam_overlay_swallows_keys() {

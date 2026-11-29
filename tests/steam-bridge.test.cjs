@@ -1678,7 +1678,13 @@ test("Windows standalone D3D host uses native chrome, app menus, and high-refres
   assert.match(source, /let import_detected_device_loss = import_result/);
   assert.match(source, /if import_detected_device_loss \{/);
   assert.match(source, /if recovering_device \|\| import_detected_device_loss \{/);
-  assert.match(source, /if IsIconic\(surface\.hwnd\) != 0 \{\s*if let WindowsSurfaceRenderer::D3d11 \{ renderer, \.\. \} = &mut surface\.renderer \{\s*renderer\.suspend_presentation\(\);\s*\}\s*return Ok\(\(\)\);/);
+  assert.match(source, /if IsIconic\(surface\.hwnd\) != 0 \{\s*sync_presentation_state\(surface\)\?;\s*if let WindowsSurfaceRenderer::D3d11 \{ renderer, \.\. \} = &mut surface\.renderer \{\s*renderer\.suspend_presentation\(\);\s*\}\s*return Ok\(\(\)\);/);
+  const renderSurface = source.slice(
+    source.indexOf("    unsafe fn render_surface(surface:"),
+    source.indexOf("    unsafe fn render_surface(surface:") + 4000
+  );
+  assert.match(renderSurface, /GetClientRect\(surface\.hwnd, &mut rect\)[\s\S]*?let Some\(\(width, height\)\) = positive_rect_size\(rect\) else \{\s*return Ok\(\(\)\);\s*\};\s*sync_presentation_state\(surface\)\?;/);
+  assert.ok(renderSurface.indexOf("positive_rect_size(rect)") < renderSurface.indexOf("renderer.resize("));
   assert.match(source, /minimized: \(message == WM_SIZE && wparam == SIZE_MINIMIZED as usize\)/);
   assert.match(d3dSource, /0X887A0005/);
   assert.match(d3dSource, /0X887A0006/);
