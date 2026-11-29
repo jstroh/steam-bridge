@@ -37,6 +37,18 @@ qualification remain pending. Local generated native bytes are not an immutable
 signed release artifact. The known native-Windows package-smoke Unix-fixture
 limitation remains deferred to the normal supported CI lane.
 
+The first exact source push's CI stopped at check:electron:latest: the smoke
+example pinned 45.4.1 while the registry stable release was 45.5.0. Package
+smoke did not run and no 0.4.19 tag was created. A separate fixture-only delta
+pins the example and lockfile to 45.5.0; the Windows ASAR configuration already
+derives its version from that example and needs no source edit. The latest
+check is retained unchanged. The native guard and consumer product runtimes
+are unchanged by this fixture update. Pinned/latest checks, full npm tests (107 package, 574 JavaScript, 124 Rust
+passes; three JavaScript skips and 13 Rust ignores), API/platform/format checks
+and zero-vulnerability lock audit pass on the fixture candidate. The original
+CI platform checks and dependency audit all passed; only its latest prerequisite
+failed and downstream Node jobs were skipped. New exact-final review and
+source/tag authorization remain required before another source push or build tag.
 The immutable 0.4.18 native candidate and publishing-tools tag are preserved.
 The following publication checkpoint is retained context, not authorization
 to rebuild, replace, retag or publish those artifacts.
