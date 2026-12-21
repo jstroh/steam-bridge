@@ -58,9 +58,41 @@ const SHARED_TEXTURE_COPY_FATAL_TIMEOUT_MS: u128 = 2_000;
 const SHARED_TEXTURE_COPY_SLOT_COUNT: usize = 2;
 static NEXT_FRAME_LATENCY_WAIT_GENERATION: AtomicU64 = AtomicU64::new(1);
 
+#[derive(Default)]
+struct HostCopyState {
+    fence: Option<ID3D11Fence>,
+    armed: AtomicBool,
+    proven: AtomicBool,
+    outstanding_event: AtomicU64,
+}
+
+impl HostCopyState {
+    unsafe fn mark(&self, context: &ID3D11DeviceContext, query: &ID3D11Query) {
+        context.End(query);
+        self.proven.store(false, Ordering::Release);
+        self.armed.store(true, Ordering::Release);
+    }
+
+    unsafe fn event_available(&self) -> bool {
+        let outstanding = self.outstanding_event.load(Ordering::Acquire);
+        if outstanding == 0 {
+            return true;
+        }
+        let Some(fence) = &self.fence else {
+            return false;
+        };
+        if fence.GetCompletedValue() < outstanding {
+            return false;
+        }
+        self.outstanding_event.store(0, Ordering::Release);
+        true
+    }
+}
+
 struct SharedTextureCopySlot {
+    host: HostCopyState,
     event: HANDLE,
-    query: Option<ID3D11Query>,
+    query: OnceLock<ID3D11Query>,
     in_flight: AtomicBool,
 }
 
@@ -232,6 +264,7 @@ impl SharedTextureCopyTelemetry {
 struct SharedTextureFenceWaitTelemetry {
     event_timeout_count: AtomicU64,
     completed_after_timeout_count: AtomicU64,
+    query_recovery_count: AtomicU64,
     early_event_count: AtomicU64,
     event_failure_count: AtomicU64,
 }
@@ -242,6 +275,13 @@ fn shared_texture_fence_complete(value: u64, expected: u64) -> Result<bool, Stri
     } else {
         Ok(value >= expected)
     }
+}
+
+fn host_copy_proven(
+    already_complete: bool,
+    independent: impl FnOnce() -> Option<(i32, i32)>,
+) -> bool {
+    already_complete || independent() == Some((0, 1))
 }
 
 fn register_shared_texture_copy_fence_event(
@@ -319,10 +359,53 @@ pub struct SharedTextureCopyWaitHandle {
 
 unsafe impl Send for SharedTextureCopyWaitHandle {}
 
+struct HostCopyProbe {
+    context: ID3D11DeviceContext,
+    context_lock: Arc<Mutex<()>>,
+    query: ID3D11Query,
+}
+
+unsafe fn host_copy_event_result(context: &ID3D11DeviceContext, query: &ID3D11Query) -> (i32, i32) {
+    let mut completed = 0i32;
+    let result = (context.vtable().GetData)(
+        context.as_raw(),
+        query.as_raw(),
+        (&mut completed as *mut i32).cast(),
+        std::mem::size_of::<i32>() as u32,
+        D3D11_ASYNC_GETDATA_DONOTFLUSH.0 as u32,
+    );
+    (result.0, completed)
+}
+
+impl HostCopyProbe {
+    unsafe fn poll(&self, state: &HostCopyState) -> bool {
+        host_copy_proven(state.proven.load(Ordering::Acquire), || {
+            let _guard = self.context_lock.try_lock().ok()?;
+            Some(host_copy_event_result(&self.context, &self.query))
+        }) || state.proven.load(Ordering::Acquire)
+    }
+}
+
+unsafe fn capture_host_copy_proofs(
+    context: &ID3D11DeviceContext,
+    slots: &[Arc<SharedTextureCopySlot>],
+) {
+    for slot in slots {
+        if slot.host.armed.load(Ordering::Acquire) && !slot.host.proven.load(Ordering::Acquire) {
+            if let Some(query) = slot.query.get() {
+                if host_copy_proven(false, || Some(host_copy_event_result(context, query))) {
+                    slot.host.proven.store(true, Ordering::Release);
+                }
+            }
+        }
+    }
+}
+
 enum SharedTextureCopyCompletion {
     Fence {
         fence: ID3D11Fence,
         fence_value: u64,
+        host_probe: Option<HostCopyProbe>,
     },
     Query {
         context: ID3D11DeviceContext,
@@ -410,52 +493,77 @@ impl SharedTextureCopyWaitHandle {
         let mut recorded_timeout = false;
         let mut event_registration_attempted = false;
         let mut use_event_wait =
-            matches!(&self.completion, SharedTextureCopyCompletion::Fence { .. });
+            matches!(&self.completion, SharedTextureCopyCompletion::Fence { .. })
+                && unsafe { self.slot.host.event_available() };
         let mut fence_observed = None;
         let mut last_wait_result = "polling";
         let mut last_device_check_us = None;
         loop {
             let complete = match &self.completion {
-                SharedTextureCopyCompletion::Fence { fence, fence_value } => {
-                    poll_shared_texture_copy_fence(
-                        *fence_value,
-                        &mut use_event_wait,
-                        &self.telemetry.fence_wait,
-                        || {
-                            let value = unsafe { fence.GetCompletedValue() };
-                            fence_observed = Some(value);
-                            value
-                        },
-                        || unsafe {
-                            if !event_registration_attempted {
-                                event_registration_attempted = true;
-                                if !register_shared_texture_copy_fence_event(
-                                    self.slot.event,
-                                    || {
-                                        fence
-                                            .SetEventOnCompletion(*fence_value, self.slot.event)
-                                            .is_ok()
-                                    },
-                                ) {
-                                    last_wait_result = "registration-failed";
-                                    return WAIT_FAILED;
-                                }
+                SharedTextureCopyCompletion::Fence {
+                    fence,
+                    fence_value,
+                    host_probe,
+                } => poll_shared_texture_copy_fence(
+                    *fence_value,
+                    &mut use_event_wait,
+                    &self.telemetry.fence_wait,
+                    || {
+                        let value = unsafe { fence.GetCompletedValue() };
+                        fence_observed = Some(value);
+                        value
+                    },
+                    || unsafe {
+                        if !event_registration_attempted {
+                            event_registration_attempted = true;
+                            if !register_shared_texture_copy_fence_event(self.slot.event, || {
+                                fence
+                                    .SetEventOnCompletion(*fence_value, self.slot.event)
+                                    .is_ok()
+                            }) {
+                                last_wait_result = "registration-failed";
+                                return WAIT_FAILED;
                             }
-                            let result = WaitForSingleObjectEx(self.slot.event, 10, false);
-                            last_wait_result = match result {
-                                WAIT_OBJECT_0 => "signaled",
-                                WAIT_TIMEOUT => "timeout",
-                                WAIT_FAILED => "failed",
-                                _ => "unexpected",
-                            };
-                            result
-                        },
-                    )
-                    .map_err(|error| {
-                        self.telemetry.record_terminal_failure(&error);
-                        error
-                    })?
-                }
+                        }
+                        let result = WaitForSingleObjectEx(self.slot.event, 10, false);
+                        last_wait_result = match result {
+                            WAIT_OBJECT_0 => "signaled",
+                            WAIT_TIMEOUT => "timeout",
+                            WAIT_FAILED => "failed",
+                            _ => "unexpected",
+                        };
+                        result
+                    },
+                )
+                .and_then(|complete| {
+                    if complete
+                        || !host_probe
+                            .as_ref()
+                            .is_some_and(|probe| unsafe { probe.poll(&self.slot.host) })
+                    {
+                        return Ok(complete);
+                    }
+                    if let Err(error) = unsafe { self.device.GetDeviceRemovedReason() } {
+                        return Err(format!(
+                            "D3D11 host device was removed during shared-texture copy: {error}"
+                        ));
+                    }
+                    if event_registration_attempted {
+                        self.slot
+                            .host
+                            .outstanding_event
+                            .store(*fence_value, Ordering::Release);
+                    }
+                    self.telemetry
+                        .fence_wait
+                        .query_recovery_count
+                        .fetch_add(1, Ordering::Relaxed);
+                    Ok(true)
+                })
+                .map_err(|error| {
+                    self.telemetry.record_terminal_failure(&error);
+                    error
+                })?,
                 SharedTextureCopyCompletion::Query {
                     context,
                     query,
@@ -466,33 +574,32 @@ impl SharedTextureCopyWaitHandle {
                     // every main-thread context/DXGI transaction. The copy was
                     // explicitly flushed at submission, so polling must not
                     // flush again and turn this worker into another producer.
-                    let _context_guard = match context_lock.lock() {
-                        Ok(guard) => guard,
-                        Err(_) => {
+                    last_wait_result = "query-pending";
+                    let captured = || {
+                        self.slot.host.armed.load(Ordering::Acquire)
+                            && self.slot.host.proven.load(Ordering::Acquire)
+                    };
+                    let proven = match context_lock.try_lock() {
+                        Err(std::sync::TryLockError::WouldBlock) => captured(),
+                        Err(std::sync::TryLockError::Poisoned(_)) => {
                             let error = "D3D11 shared-texture context lock was poisoned; the native graphics device must be restarted"
                                 .to_owned();
                             self.telemetry.record_terminal_failure(&error);
                             return Err(error.into());
                         }
+                        Ok(_guard) => {
+                            let result = unsafe { host_copy_event_result(context, query) };
+                            if let Err(error) = windows::core::HRESULT(result.0).ok() {
+                                let error = format!(
+                                    "ID3D11DeviceContext::GetData for asynchronous shared texture copy failed: {error}; the native graphics device must be restarted"
+                                );
+                                self.telemetry.record_terminal_failure(&error);
+                                return Err(error.into());
+                            }
+                            host_copy_proven(false, || Some(result))
+                        }
                     };
-                    let mut completed = 0i32;
-                    let get_data = unsafe {
-                        context.GetData(
-                            query,
-                            Some((&mut completed as *mut i32).cast()),
-                            std::mem::size_of::<i32>() as u32,
-                            D3D11_ASYNC_GETDATA_DONOTFLUSH.0 as u32,
-                        )
-                    };
-                    if let Err(error) = get_data {
-                        let error = format!(
-                            "ID3D11DeviceContext::GetData for asynchronous shared texture copy failed: {error}; the native graphics device must be restarted"
-                        );
-                        self.telemetry.record_terminal_failure(&error);
-                        return Err(error.into());
-                    }
-                    last_wait_result = "query-pending";
-                    completed != 0
+                    proven && unsafe { self.device.GetDeviceRemovedReason() }.is_ok()
                 }
             };
             if complete {
@@ -585,6 +692,7 @@ impl SharedTextureCopyWaitHandle {
 
 impl Drop for SharedTextureCopyWaitHandle {
     fn drop(&mut self) {
+        self.slot.host.armed.store(false, Ordering::Release);
         self.slot.in_flight.store(false, Ordering::Release);
     }
 }
@@ -992,6 +1100,7 @@ struct DedicatedCopyDevice {
     ring_height: u32,
     ring_format: DXGI_FORMAT,
     next_ring_index: usize,
+    pressure_flushed: bool,
     pending: Option<(usize, u64)>,
     displayed: Option<usize>,
     newest: Option<usize>,
@@ -1078,6 +1187,7 @@ impl DedicatedCopyDevice {
             ring_height: 0,
             ring_format: DXGI_FORMAT_UNKNOWN,
             next_ring_index: 0,
+            pressure_flushed: false,
             pending: None,
             displayed: None,
             newest: None,
@@ -1149,13 +1259,35 @@ impl DedicatedCopyDevice {
         self.ring_height = height;
         self.ring_format = format;
         self.next_ring_index = 0;
+        self.pressure_flushed = false;
         self.pending = None;
         self.displayed = None;
         self.newest = None;
         Ok(true)
     }
 
-    fn select_ring_slot(&mut self, completed_sampled_value: u64) -> usize {
+    unsafe fn sampled_progress(&self) -> Result<u64, String> {
+        let completed = self.copy_sampled_fence.GetCompletedValue();
+        if completed == u64::MAX {
+            return Err("D3D11 sampled fence reports device removal (0x887A0005)".to_owned());
+        }
+        Ok(completed)
+    }
+
+    unsafe fn ready_to_present(&self) -> Result<bool, String> {
+        let Some((pending, _)) = self.pending else {
+            return Ok(true);
+        };
+        let completed = self.sampled_progress()?;
+        Ok(may_present_dedicated_frame(
+            self.ring.len(),
+            pending,
+            completed,
+            |index| self.ring[index].last_sampled_value,
+        ))
+    }
+
+    fn select_ring_slot(&mut self, completed_sampled_value: u64) -> Option<usize> {
         let index = select_dedicated_copy_ring_slot(
             self.ring.len(),
             self.next_ring_index,
@@ -1166,9 +1298,9 @@ impl DedicatedCopyDevice {
                     || self.newest == Some(index)
             },
             |index| self.ring[index].last_sampled_value,
-        );
+        )?;
         self.next_ring_index = (index + 1) % self.ring.len();
-        index
+        Some(index)
     }
 }
 
@@ -1178,19 +1310,21 @@ fn select_dedicated_copy_ring_slot(
     completed_sampled_value: u64,
     reserved: impl Fn(usize) -> bool,
     last_sampled_value: impl Fn(usize) -> u64,
-) -> usize {
-    let mut index = next_ring_index;
-    let mut first_available = None;
-    for _ in 0..len {
-        if !reserved(index) {
-            first_available.get_or_insert(index);
-            if last_sampled_value(index) <= completed_sampled_value {
-                return index;
-            }
-        }
-        index = (index + 1) % len;
-    }
-    first_available.unwrap_or(next_ring_index)
+) -> Option<usize> {
+    (0..len)
+        .map(|offset| (next_ring_index + offset) % len)
+        .find(|&index| !reserved(index) && last_sampled_value(index) <= completed_sampled_value)
+}
+
+fn may_present_dedicated_frame(
+    len: usize,
+    pending: usize,
+    completed_sampled_value: u64,
+    last_sampled_value: impl Fn(usize) -> u64,
+) -> bool {
+    let mut writable = (0..len)
+        .filter(|&index| index != pending && last_sampled_value(index) <= completed_sampled_value);
+    writable.nth(1).is_some()
 }
 
 static OUTPUT_ADAPTER_TOPOLOGY_GENERATION: AtomicU64 = AtomicU64::new(0);
@@ -1667,7 +1801,7 @@ impl WindowsD3d11Renderer {
                 let context4: ID3D11DeviceContext4 = context
                     .cast()
                     .map_err(|error| format!("ID3D11DeviceContext4 is unavailable: {error}"))?;
-                let mut fence = None;
+                let mut fence: Option<ID3D11Fence> = None;
                 device5
                     .CreateFence(0, D3D11_FENCE_FLAG_NONE, &mut fence)
                     .map_err(|error| format!("ID3D11Device5::CreateFence failed: {error}"))?;
@@ -1677,9 +1811,17 @@ impl WindowsD3d11Renderer {
                     let event = CreateEventW(None, false, false, None).map_err(|error| {
                         format!("CreateEventW for shared-texture fence failed: {error}")
                     })?;
+                    let mut query = None;
+                    if device.CreateQuery(&query_desc, Some(&mut query)).is_err() {
+                        query = None;
+                    }
                     slots.push(Arc::new(SharedTextureCopySlot {
+                        host: HostCopyState {
+                            fence: Some(fence.clone()),
+                            ..Default::default()
+                        },
                         event,
-                        query: None,
+                        query: query.map(OnceLock::from).unwrap_or_default(),
                         in_flight: AtomicBool::new(false),
                     }));
                 }
@@ -1701,8 +1843,9 @@ impl WindowsD3d11Renderer {
                                 )
                             })?;
                             slots.push(Arc::new(SharedTextureCopySlot {
+                                host: Default::default(),
                                 event: HANDLE::default(),
-                                query: Some(query.ok_or_else(|| {
+                                query: OnceLock::from(query.ok_or_else(|| {
                                     "CreateQuery for asynchronous shared texture copies returned no query"
                                         .to_owned()
                                 })?),
@@ -1715,9 +1858,10 @@ impl WindowsD3d11Renderer {
                     (None, None, legacy_query_slots)
                 }
             };
-        let shared_texture_context_lock = (shared_texture_copy_fence.is_none()
-            && !shared_texture_copy_slots.is_empty())
-        .then(|| Arc::new(Mutex::new(())));
+        let shared_texture_context_lock = shared_texture_copy_slots
+            .iter()
+            .any(|slot| slot.query.get().is_some())
+            .then(|| Arc::new(Mutex::new(())));
         let shared_texture_copy_telemetry = Arc::new(SharedTextureCopyTelemetry::default());
 
         let vertex_shader_bytes = compile_shader(VERTEX_SHADER, b"vs_4_0\0")?;
@@ -2327,7 +2471,7 @@ impl WindowsD3d11Renderer {
                     let query = reservation
                         .slot
                         .as_ref()
-                        .and_then(|slot| slot.query.as_ref())
+                        .and_then(|slot| slot.query.get())
                         .cloned()
                         .ok_or_else(|| {
                             "D3D11 asynchronous shared-texture query slot is unavailable".to_owned()
@@ -2368,6 +2512,19 @@ impl WindowsD3d11Renderer {
                     // A post-submit Signal failure must settle through the
                     // callback so JavaScript retains that producer until the
                     // graphics device is restarted.
+                    let slot = reservation.into_slot();
+                    let host_probe = slot
+                        .query
+                        .get()
+                        .zip(self.shared_texture_context_lock.as_ref())
+                        .map(|(query, context_lock)| {
+                            slot.host.mark(&self.context, query);
+                            HostCopyProbe {
+                                context: self.context.clone(),
+                                context_lock: Arc::clone(context_lock),
+                                query: query.clone(),
+                            }
+                        });
                     let signal_error = context4.Signal(&fence, fence_value).err();
                     if signal_error.is_some() {
                         self.shared_texture_copy_telemetry
@@ -2375,7 +2532,7 @@ impl WindowsD3d11Renderer {
                             .fetch_add(1, Ordering::Release);
                     }
                     let mut fallback_query = None;
-                    let fallback_query_error = if signal_error.is_some() {
+                    let fallback_query_error = if signal_error.is_some() && host_probe.is_none() {
                         self.device
                             .CreateQuery(
                                 &D3D11_QUERY_DESC {
@@ -2388,19 +2545,30 @@ impl WindowsD3d11Renderer {
                     } else {
                         None
                     };
-                    let completion = if let Some(query) = fallback_query {
+                    let completion = if let (Some(_), Some(probe)) = (&signal_error, &host_probe) {
+                        SharedTextureCopyCompletion::Query {
+                            context: probe.context.clone(),
+                            query: probe.query.clone(),
+                            context_lock: Arc::clone(&probe.context_lock),
+                        }
+                    } else if let Some(query) = fallback_query {
                         let context_lock = self
                             .shared_texture_context_lock
                             .get_or_insert_with(|| Arc::new(Mutex::new(())))
                             .clone();
-                        self.context.End(&query);
+                        let query = slot.query.get_or_init(|| query).clone();
+                        slot.host.mark(&self.context, &query);
                         SharedTextureCopyCompletion::Query {
                             context: self.context.clone(),
                             query,
                             context_lock,
                         }
                     } else {
-                        SharedTextureCopyCompletion::Fence { fence, fence_value }
+                        SharedTextureCopyCompletion::Fence {
+                            fence,
+                            fence_value,
+                            host_probe,
+                        }
                     };
                     let submission_error = signal_error.map(|error| {
                         let fallback = fallback_query_error
@@ -2418,7 +2586,7 @@ impl WindowsD3d11Renderer {
                         device: self.device.clone(),
                         host_device: None,
                         completion,
-                        slot: reservation.into_slot(),
+                        slot,
                         submitted_at: copy_submitted_at,
                         submission_us,
                         copy_command_end_us,
@@ -2431,7 +2599,8 @@ impl WindowsD3d11Renderer {
                     // D3D11_QUERY_EVENT marks every command submitted before
                     // End. Flush exactly once here, then let the worker poll
                     // without flushing while the producer texture stays alive.
-                    self.context.End(&query);
+                    let slot = reservation.into_slot();
+                    slot.host.mark(&self.context, &query);
                     let completion_marker_end_us =
                         shared_texture_copy_micros(copy_submitted_at.elapsed());
                     self.context.Flush();
@@ -2448,7 +2617,7 @@ impl WindowsD3d11Renderer {
                                     .expect("query completion context lock is unavailable"),
                             ),
                         },
-                        slot: reservation.into_slot(),
+                        slot,
                         submitted_at: copy_submitted_at,
                         submission_us,
                         copy_command_end_us,
@@ -2595,8 +2764,11 @@ impl WindowsD3d11Renderer {
         }
         self.dedicated_copy_requested = enabled;
         if !enabled {
-            unsafe {
-                self.bind_dedicated_copy_for_render();
+            let lock = self.shared_texture_context_lock.clone();
+            if let Err(error) = lock_shared_texture_context(&lock)
+                .and_then(|_guard| unsafe { self.bind_dedicated_copy_for_render() })
+            {
+                self.dedicated_copy_last_error = Some(error);
             }
             self.dedicated_copy = None;
         }
@@ -2605,6 +2777,7 @@ impl WindowsD3d11Renderer {
 
     fn forget_dedicated_frames(&mut self) {
         if let Some(dedicated) = self.dedicated_copy.as_mut() {
+            dedicated.pressure_flushed = false;
             dedicated.pending = None;
             dedicated.newest = None;
             dedicated.displayed = None;
@@ -2751,6 +2924,7 @@ impl WindowsD3d11Renderer {
         let Some(reservation) =
             try_reserve_shared_texture_copy_slot(&self.shared_texture_copy_slots)
         else {
+            dedicated.newest = None;
             self.shared_texture_copy_saturation_drop_count = self
                 .shared_texture_copy_saturation_drop_count
                 .saturating_add(1);
@@ -2765,11 +2939,14 @@ impl WindowsD3d11Renderer {
             self.max_shared_texture_copies_in_flight.max(in_flight);
         let copy_submitted_at = Instant::now();
         let base_slot = if full_copy { None } else { dedicated.newest };
-        let completed_sampled_value = dedicated.copy_sampled_fence.GetCompletedValue();
-        if completed_sampled_value == u64::MAX {
-            return Err("D3D11 host sampled fence reports device removal; the native graphics device must be restarted".to_owned());
-        }
-        let slot_index = dedicated.select_ring_slot(completed_sampled_value);
+        let completed_sampled_value = dedicated.sampled_progress()?;
+        let Some(slot_index) = dedicated.select_ring_slot(completed_sampled_value) else {
+            dedicated.newest = None;
+            self.shared_texture_copy_saturation_drop_count = self
+                .shared_texture_copy_saturation_drop_count
+                .saturating_add(1);
+            return Ok(SharedTextureImportSubmission::Dropped);
+        };
         let mut submission_error = None;
         let last_sampled_value = dedicated.ring[slot_index].last_sampled_value;
         if last_sampled_value > 0 {
@@ -2843,6 +3020,7 @@ impl WindowsD3d11Renderer {
             completion: SharedTextureCopyCompletion::Fence {
                 fence: dedicated.copy_fence.clone(),
                 fence_value: copy_value,
+                host_probe: None,
             },
             slot: reservation.into_slot(),
             submitted_at: copy_submitted_at,
@@ -2884,44 +3062,48 @@ impl WindowsD3d11Renderer {
         Ok(SharedTextureImportSubmission::Accepted(Some(copy_wait)))
     }
 
-    unsafe fn bind_dedicated_copy_for_render(&mut self) {
+    unsafe fn bind_dedicated_copy_for_render(&mut self) -> Result<(), String> {
         let (Some(dedicated), Some(context4)) = (
             self.dedicated_copy.as_mut(),
             self.shared_texture_copy_context4.as_ref(),
         ) else {
-            return;
+            return Ok(());
         };
-        if let Some((slot, copy_value)) = dedicated.pending.take() {
-            if context4
+        if let Some((slot, copy_value)) = dedicated.pending {
+            context4
                 .Wait(&dedicated.host_copy_fence, copy_value)
-                .is_ok()
-            {
-                dedicated.displayed = Some(slot);
-                self.source_view = Some(dedicated.ring[slot].host_view.clone());
-            }
+                .map_err(|error| {
+                    format!("D3D11 host could not wait for dedicated copy: {error}")
+                })?;
+            dedicated.pending = None;
+            dedicated.displayed = Some(slot);
+            self.source_view = Some(dedicated.ring[slot].host_view.clone());
         }
+        Ok(())
     }
 
-    unsafe fn signal_dedicated_copy_sampled(&mut self) -> bool {
+    unsafe fn signal_dedicated_copy_sampled(&mut self) -> Result<bool, String> {
         let (Some(dedicated), Some(context4)) = (
             self.dedicated_copy.as_mut(),
             self.shared_texture_copy_context4.as_ref(),
         ) else {
-            return false;
+            return Ok(false);
         };
         let Some(slot) = dedicated.displayed else {
-            return false;
+            return Ok(false);
         };
-        let sampled_value = dedicated.next_sampled_value.saturating_add(1);
-        if context4
+        dedicated.ring[slot].last_sampled_value = u64::MAX;
+        let sampled_value = dedicated
+            .next_sampled_value
+            .checked_add(1)
+            .filter(|value| *value != u64::MAX)
+            .ok_or_else(|| "D3D11 sampled fence value overflowed".to_owned())?;
+        context4
             .Signal(&dedicated.sampled_fence, sampled_value)
-            .is_err()
-        {
-            return false;
-        }
+            .map_err(|error| format!("D3D11 host could not signal dedicated sampling: {error}"))?;
         dedicated.next_sampled_value = sampled_value;
         dedicated.ring[slot].last_sampled_value = sampled_value;
-        true
+        Ok(true)
     }
 
     unsafe fn release_swap_chain_for_replacement(&mut self) {
@@ -2951,11 +3133,30 @@ impl WindowsD3d11Renderer {
                 .swap_chain
                 .as_ref()
                 .ok_or_else(|| "D3D11 swap chain is unavailable".to_owned())?;
+            capture_host_copy_proofs(&self.context, &self.shared_texture_copy_slots);
             if swap_chain.Present(0, DXGI_PRESENT_TEST) == DXGI_STATUS_OCCLUDED {
                 return Ok(None);
             }
             self.present_occluded = false;
             self.rearm_frame_latency_wait();
+        }
+        if let Some(dedicated) = self.dedicated_copy.as_mut() {
+            if !dedicated.ready_to_present()? {
+                if !dedicated.pressure_flushed {
+                    self.context.Flush();
+                    dedicated.pressure_flushed = true;
+                }
+                self.device
+                    .GetDeviceRemovedReason()
+                    .map_err(|error| format!("D3D11 host failed during sampling: {error}"))?;
+                dedicated
+                    .device
+                    .GetDeviceRemovedReason()
+                    .map_err(|error| dedicated_copy_device_removed_error(&error))?;
+                self.present_retry_pending = true;
+                return Ok(None);
+            }
+            dedicated.pressure_flushed = false;
         }
         if self.frame_latency_wait.bypassed {
             // The waitable object stopped signaling. The timer-driven
@@ -3025,7 +3226,7 @@ impl WindowsD3d11Renderer {
                     self.render_interval_over_100_ms_count.saturating_add(1);
             }
         }
-        self.bind_dedicated_copy_for_render();
+        self.bind_dedicated_copy_for_render()?;
         // Steam renders its overlay from the Present hook on this device and
         // can transiently touch rasterizer/scissor and other pipeline state.
         // Start every game frame from known D3D11 defaults before rebinding
@@ -3072,7 +3273,7 @@ impl WindowsD3d11Renderer {
                 .PSSetSamplers(0, Some(slice::from_ref(&self.sampler)));
             self.context.Draw(3, 0);
             self.context.PSSetShaderResources(0, Some(&[None]));
-            sampled_signalled = self.signal_dedicated_copy_sampled();
+            sampled_signalled = self.signal_dedicated_copy_sampled()?;
         }
 
         let swap_chain = self
@@ -3088,6 +3289,7 @@ impl WindowsD3d11Renderer {
             .present_mode
             .parameters(self.present_sync_interval, self.frame_latency_wait.bypassed);
         self.last_present_flags = present_flags.0;
+        capture_host_copy_proofs(&self.context, &self.shared_texture_copy_slots);
         let present_started_at = Instant::now();
         let result = swap_chain.Present(present_sync_interval, present_flags);
         let present_duration_ms = present_started_at.elapsed().as_secs_f64() * 1_000.0;
@@ -3243,6 +3445,9 @@ impl WindowsD3d11Renderer {
     }
 
     pub fn suspend_presentation(&mut self) {
+        if let Some(dedicated) = self.dedicated_copy.as_mut() {
+            dedicated.pressure_flushed = false;
+        }
         self.present_retry_pending = false;
         self.release_frame_timer_resolution();
     }
@@ -3351,6 +3556,7 @@ impl WindowsD3d11Renderer {
             let Some(swap_chain) = self.swap_chain.as_ref() else {
                 return Ok(resumed);
             };
+            capture_host_copy_proofs(&self.context, &self.shared_texture_copy_slots);
             if swap_chain.Present(0, DXGI_PRESENT_TEST) == DXGI_STATUS_OCCLUDED {
                 return Ok(false);
             }
@@ -3657,6 +3863,7 @@ impl WindowsD3d11Renderer {
         let telemetry = &self.shared_texture_copy_telemetry.fence_wait;
         serde_json::json!({
             "eventTimeoutCount": telemetry.event_timeout_count.load(Ordering::Relaxed),
+            "queryRecoveryCount": telemetry.query_recovery_count.load(Ordering::Relaxed),
             "completedAfterTimeoutCount": telemetry.completed_after_timeout_count.load(Ordering::Relaxed),
             "earlyEventCount": telemetry.early_event_count.load(Ordering::Relaxed),
             "eventFailureCount": telemetry.event_failure_count.load(Ordering::Relaxed),
@@ -3728,6 +3935,201 @@ impl Drop for WindowsD3d11Renderer {
 }
 
 #[cfg(test)]
+mod host_copy_recovery_tests {
+    use super::*;
+    use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_WARP;
+    use windows::Win32::Graphics::Direct3D11::{
+        D3D11_CPU_ACCESS_READ, D3D11_MAP_READ, D3D11_USAGE_STAGING,
+    };
+
+    #[test]
+    fn only_a_written_true_from_a_successful_query_proves_completion() {
+        for data in [
+            None,
+            Some((1, 1)),
+            Some((1, 0)),
+            Some((0, 0)),
+            Some((-1, 1)),
+            Some((0, -1)),
+        ] {
+            assert!(!host_copy_proven(false, || data));
+        }
+        assert!(host_copy_proven(false, || Some((0, 1))));
+        assert!(host_copy_proven(true, || panic!("completed fence")));
+    }
+
+    #[test]
+    fn warp_copy_can_finish_before_the_host_fence_and_reuse_its_query() {
+        unsafe {
+            let mut device = None;
+            let mut context = None;
+            D3D11CreateDevice(
+                None::<&IDXGIAdapter>,
+                D3D_DRIVER_TYPE_WARP,
+                HMODULE::default(),
+                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                None,
+                D3D11_SDK_VERSION,
+                Some(&mut device),
+                None,
+                Some(&mut context),
+            )
+            .expect("D3D11 software renderer");
+            let device = device.unwrap();
+            let context = context.unwrap();
+            let device5: ID3D11Device5 = device.cast().unwrap();
+            let context4: ID3D11DeviceContext4 = context.cast().unwrap();
+            let mut fence: Option<ID3D11Fence> = None;
+            device5
+                .CreateFence(0, D3D11_FENCE_FLAG_NONE, &mut fence)
+                .unwrap();
+            let fence = fence.unwrap();
+            let mut query = None;
+            device
+                .CreateQuery(
+                    &D3D11_QUERY_DESC {
+                        Query: D3D11_QUERY_EVENT,
+                        MiscFlags: 0,
+                    },
+                    Some(&mut query),
+                )
+                .unwrap();
+            let query = query.unwrap();
+            let slot = Arc::new(SharedTextureCopySlot {
+                host: HostCopyState {
+                    fence: Some(fence.clone()),
+                    ..Default::default()
+                },
+                event: CreateEventW(None, false, false, None).unwrap(),
+                query: std::sync::OnceLock::from(query.clone()),
+                in_flight: AtomicBool::new(false),
+            });
+            let desc = D3D11_TEXTURE2D_DESC {
+                Width: 1,
+                Height: 1,
+                MipLevels: 1,
+                ArraySize: 1,
+                Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+                SampleDesc: DXGI_SAMPLE_DESC {
+                    Count: 1,
+                    Quality: 0,
+                },
+                Usage: D3D11_USAGE_DEFAULT,
+                ..Default::default()
+            };
+            let mut source = None;
+            let mut staging = None;
+            device
+                .CreateTexture2D(&desc, None, Some(&mut source))
+                .unwrap();
+            device
+                .CreateTexture2D(
+                    &D3D11_TEXTURE2D_DESC {
+                        Usage: D3D11_USAGE_STAGING,
+                        CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+                        ..desc
+                    },
+                    None,
+                    Some(&mut staging),
+                )
+                .unwrap();
+            let (source, staging) = (source.unwrap(), staging.unwrap());
+            let telemetry = Arc::new(SharedTextureCopyTelemetry::default());
+            let lock = Arc::new(Mutex::new(()));
+            for value in [1, 2, 3] {
+                let reservation =
+                    try_reserve_shared_texture_copy_slot(slice::from_ref(&slot)).unwrap();
+                let guard = lock.lock().unwrap();
+                let pixel = 0xff003300u32 + value as u32;
+                context.UpdateSubresource(&source, 0, None, (&pixel as *const u32).cast(), 4, 0);
+                context.CopyResource(&staging, &source);
+                slot.host.mark(&context, &query);
+                context.Flush();
+                let probe = HostCopyProbe {
+                    context: context.clone(),
+                    context_lock: Arc::clone(&lock),
+                    query: query.clone(),
+                };
+                assert!(!probe.poll(&slot.host));
+                let wait = SharedTextureCopyWaitHandle {
+                    device: device.clone(),
+                    host_device: None,
+                    completion: if value == 3 {
+                        SharedTextureCopyCompletion::Query {
+                            context: probe.context,
+                            query: probe.query,
+                            context_lock: probe.context_lock,
+                        }
+                    } else {
+                        SharedTextureCopyCompletion::Fence {
+                            fence: fence.clone(),
+                            fence_value: value,
+                            host_probe: Some(probe),
+                        }
+                    },
+                    slot: reservation.into_slot(),
+                    submitted_at: Instant::now(),
+                    submission_us: 0,
+                    copy_command_end_us: None,
+                    completion_marker_end_us: None,
+                    telemetry: Arc::clone(&telemetry),
+                    submission_error: None,
+                };
+                if value != 2 {
+                    let start = Instant::now();
+                    while !slot.host.proven.load(Ordering::Acquire) {
+                        capture_host_copy_proofs(&context, slice::from_ref(&slot));
+                        assert!(start.elapsed() < Duration::from_secs(2));
+                        std::thread::yield_now();
+                    }
+                    std::thread::spawn(move || wait.wait())
+                        .join()
+                        .unwrap()
+                        .unwrap();
+                    drop(guard);
+                } else {
+                    drop(guard);
+                    wait.wait().unwrap();
+                }
+                assert_eq!(fence.GetCompletedValue(), 0);
+                assert!(!slot.in_flight.load(Ordering::Acquire));
+                assert!(!slot.host.armed.load(Ordering::Acquire));
+                assert!(!slot.host.event_available());
+                assert_eq!(slot.host.outstanding_event.load(Ordering::Acquire), 1);
+                let mut mapped = Default::default();
+                context
+                    .Map(&staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
+                    .unwrap();
+                assert_eq!(std::ptr::read_unaligned(mapped.pData.cast::<u32>()), pixel);
+                context.Unmap(&staging, 0);
+            }
+            assert_eq!(
+                telemetry
+                    .fence_wait
+                    .query_recovery_count
+                    .load(Ordering::Acquire),
+                2
+            );
+            assert_eq!(
+                telemetry
+                    .fence_wait
+                    .event_timeout_count
+                    .load(Ordering::Acquire),
+                1
+            );
+            context4.Signal(&fence, 2).unwrap();
+            context.Flush();
+            assert_eq!(
+                WaitForSingleObjectEx(slot.event, 2_000, false),
+                WAIT_OBJECT_0
+            );
+            assert!(slot.host.event_available());
+            assert_eq!(fence.GetCompletedValue(), 2);
+        }
+    }
+}
+
+#[cfg(test)]
 mod shared_texture_copy_slot_tests {
     use super::{
         poll_shared_texture_copy_fence, register_shared_texture_copy_fence_event,
@@ -3753,8 +4155,9 @@ mod shared_texture_copy_slot_tests {
     #[test]
     fn reused_fence_event_clears_old_notifications_without_losing_new_ones() {
         let slot = SharedTextureCopySlot {
+            host: Default::default(),
             event: unsafe { CreateEventW(None, false, false, None) }.unwrap(),
-            query: None,
+            query: Default::default(),
             in_flight: AtomicBool::new(false),
         };
         for _ in 0..128 {
@@ -4172,8 +4575,9 @@ mod shared_texture_copy_slot_tests {
         (0..SHARED_TEXTURE_COPY_SLOT_COUNT)
             .map(|_| {
                 Arc::new(SharedTextureCopySlot {
+                    host: Default::default(),
                     event: HANDLE::default(),
-                    query: None,
+                    query: Default::default(),
                     in_flight: AtomicBool::new(false),
                 })
             })
@@ -4297,8 +4701,9 @@ mod shared_texture_copy_slot_tests {
                 .expect("event query should be created");
             let query = query.expect("event query should be returned");
             let slot = Arc::new(SharedTextureCopySlot {
+                host: Default::default(),
                 event: HANDLE::default(),
-                query: Some(query.clone()),
+                query: std::sync::OnceLock::from(query.clone()),
                 in_flight: AtomicBool::new(true),
             });
             let telemetry = Arc::new(SharedTextureCopyTelemetry::default());
@@ -5282,14 +5687,14 @@ mod tests {
 
 #[cfg(test)]
 mod dedicated_copy_ring_selection_tests {
-    use super::select_dedicated_copy_ring_slot;
+    use super::{may_present_dedicated_frame, select_dedicated_copy_ring_slot};
 
     fn select(
         next: usize,
         reservations: [Option<usize>; 3],
         sampled: [u64; 4],
         completed: u64,
-    ) -> usize {
+    ) -> Option<usize> {
         select_dedicated_copy_ring_slot(
             4,
             next,
@@ -5301,22 +5706,52 @@ mod dedicated_copy_ring_selection_tests {
 
     #[test]
     fn an_already_sampled_slot_precedes_an_unnecessary_host_wait() {
-        assert_eq!(select(2, [Some(0), Some(1), Some(1)], [0, 0, 5, 3], 4), 3);
-        assert_eq!(select(2, [Some(0), Some(1), Some(1)], [0, 0, 5, 3], 5), 2);
+        assert_eq!(
+            select(2, [Some(0), Some(1), Some(1)], [0, 0, 5, 3], 4),
+            Some(3)
+        );
+        assert_eq!(
+            select(2, [Some(0), Some(1), Some(1)], [0, 0, 5, 3], 5),
+            Some(2)
+        );
     }
 
     #[test]
-    fn all_busy_slots_keep_the_original_waiting_admission() {
-        assert_eq!(select(2, [Some(0), Some(1), Some(1)], [5; 4], 4), 2);
-        assert_eq!(select(3, [Some(3), Some(0), Some(2)], [5; 4], 4), 1);
+    fn frozen_host_keeps_the_latest_damage_without_blocking_the_producer() {
+        let mut sampled = [0; 4];
+        let mut pixels = [[0; 3]; 4];
+        let mut displayed = None;
+        let mut pending = None;
+        let mut cursor = 0;
+        let mut submitted = 0;
+        for frame in 1..=360 {
+            let newest = pending.or(displayed);
+            let slot = select(cursor, [displayed, pending, newest], sampled, 0).unwrap();
+            assert_eq!(sampled[slot], 0);
+            if let Some(base) = newest {
+                pixels[slot] = pixels[base];
+            }
+            pixels[slot][frame % 3] = frame;
+            cursor = (slot + 1) % 4;
+            pending = Some(slot);
+            if may_present_dedicated_frame(4, slot, 0, |i| sampled[i]) {
+                submitted += 1;
+                sampled[slot] = submitted;
+                displayed = pending.take();
+            }
+        }
+        assert_eq!(submitted, 2);
+        let last = pending.unwrap();
+        assert!(may_present_dedicated_frame(4, last, 1, |i| sampled[i]));
+        assert_eq!(pixels[last], [360, 358, 359]);
     }
 
     #[test]
-    fn every_four_slot_reservation_and_readiness_state_preserves_fallback() {
+    fn every_four_slot_reservation_and_readiness_state_requires_a_completed_slot() {
         let options = [None, Some(0), Some(1), Some(2), Some(3)];
         let mut states = 0;
         let mut avoided_waits = 0;
-        let mut busy_fallbacks = 0;
+        let mut blocked = 0;
         for next in 0..4 {
             for displayed in options {
                 for pending in options {
@@ -5332,19 +5767,18 @@ mod dedicated_copy_ring_selection_tests {
                                 .find(|index| !reservations.contains(&Some(*index)))
                                 .unwrap();
                             let actual = select(next, reservations, sampled, 4);
-                            assert!(!reservations.contains(&Some(actual)));
                             if let Some(expected) =
                                 (0..4).map(|offset| (next + offset) % 4).find(|index| {
                                     !reservations.contains(&Some(*index)) && sampled[*index] <= 4
                                 })
                             {
-                                assert_eq!(actual, expected);
+                                assert_eq!(actual, Some(expected));
                                 if sampled[original] > 4 {
                                     avoided_waits += 1;
                                 }
                             } else {
-                                assert_eq!(actual, original);
-                                busy_fallbacks += 1;
+                                assert_eq!(actual, None);
+                                blocked += 1;
                             }
                             states += 1;
                         }
@@ -5354,6 +5788,6 @@ mod dedicated_copy_ring_selection_tests {
         }
         assert_eq!(states, 8_000);
         assert_eq!(avoided_waits, 1_852);
-        assert_eq!(busy_fallbacks, 2_148);
+        assert_eq!(blocked, 2_148);
     }
 }

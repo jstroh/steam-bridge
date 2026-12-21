@@ -534,6 +534,64 @@ unsafe fn dedicated_renderer_with_pending_red(
 
 #[test]
 #[ignore = "requires a real GPU and a visible desktop"]
+fn dedicated_copy_retains_the_last_partial_frame_across_sampling_pressure_and_suspend() {
+    unsafe {
+        let hwnd = create_test_window(336, 239);
+        let (mut renderer, producer) = dedicated_renderer_with_pending_red(hwnd);
+        render_until_presented(&mut renderer);
+        let dedicated = renderer.dedicated_copy.as_mut().unwrap();
+        let displayed = dedicated.displayed.unwrap();
+        let held = dedicated.next_sampled_value + 1;
+        dedicated.ring[displayed].last_sampled_value = held;
+        dedicated.ring[(displayed + 1) % 4].last_sampled_value = held;
+
+        renderer.frame_latency_ready_permits = 1;
+        for frame in 0..10 {
+            if frame == 5 {
+                renderer.suspend_presentation();
+                assert!(!renderer.present_busy());
+            }
+            let (color, x) = if frame % 2 == 0 {
+                ([0.0, 1.0, 0.0, 1.0], 80)
+            } else {
+                ([0.0, 0.0, 1.0, 1.0], 180)
+            };
+            producer.paint(color);
+            import_and_wait(&mut renderer, &producer, (x, 40, 60, 60));
+            assert!(renderer.render([0.0, 0.0, 0.0, 1.0]).unwrap().is_none());
+            assert!(renderer.present_busy());
+            assert_eq!(renderer.frame_latency_ready_permits, 1);
+            assert_eq!(renderer.shared_texture_copies_in_flight(), 0);
+        }
+        let dedicated = renderer.dedicated_copy.as_mut().unwrap();
+        assert_eq!(dedicated.displayed, Some(displayed));
+        let pending = dedicated.pending.unwrap().0;
+        assert_ne!(pending, displayed);
+        renderer
+            .shared_texture_copy_context4
+            .as_ref()
+            .unwrap()
+            .Signal(&dedicated.sampled_fence, held)
+            .unwrap();
+        dedicated.next_sampled_value = held;
+        renderer.context.Flush();
+        render_until_presented(&mut renderer);
+        assert_eq!(
+            renderer.dedicated_copy.as_ref().unwrap().displayed,
+            Some(pending)
+        );
+        assert_eq!(
+            read_presented_source_pixels(&renderer, &[(10, 10), (100, 60), (200, 60)]),
+            vec![[0, 0, 255, 255], [0, 255, 0, 255], [255, 0, 0, 255]]
+        );
+        drop(renderer);
+        drop(producer);
+        wm::DestroyWindow(hwnd);
+    }
+}
+
+#[test]
+#[ignore = "requires a real GPU and a visible desktop"]
 fn newer_host_and_cpu_frames_replace_a_pending_dedicated_frame() {
     unsafe {
         let hwnd = create_test_window(336, 239);

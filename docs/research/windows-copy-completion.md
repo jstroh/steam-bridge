@@ -45,10 +45,19 @@ signal cannot release a producer; it switches that wait to the existing bounded
 one-millisecond polling fallback. Device removal fails release-unsafe through
 the existing terminal-failure path. The sentinel is not issued as a fence value.
 
-There are no new foreground waits, timers, threads, flushes, per-frame logs or
-queue slots. The two-copy bound, producer ownership, query fallback and two-second
-fatal guard remain. Four exceptional-path atomic counters are exposed through
-existing snapshots under `sharedTextureCopy.fenceWait`:
+For host copies, a pooled [event query](https://learn.microsoft.com/en-us/windows/win32/api/d3d11/ne-d3d11-d3d11_query)
+ends after the producer read and before the wider host fence signal. If the
+fence is late, the worker can use the query only with a healthy device and
+an exact `S_OK` and true result from [GetData](https://learn.microsoft.com/en-us/windows/win32/api/d3d11/nf-d3d11-id3d11devicecontext-getdata).
+It polls without flushing or waiting for the immediate-context lock. The host
+also checks active queries before entering Present and saves positive proof
+for the current use of each slot. A slot with an outstanding notification
+polls until that target completes before registering another notification.
+The two-copy bound, producer ownership and two-second fatal guard remain.
+
+Exceptional-path counters are exposed under `sharedTextureCopy.fenceWait`:
+
+- `queryRecoveryCount`: copies proven by the host query while the fence was late.
 
 - `eventTimeoutCount`: event waits that expired while the fence was inspected.
 - `completedAfterTimeoutCount`: the fence was complete when inspected after a
@@ -111,8 +120,16 @@ relying on the shared fence reading `UINT64_MAX`. A D3D11 device cannot be
 removed on demand without a real GPU reset, so that check is unit-tested.
 A synchronous import or CPU frame clears the ring's pending and newest frames,
 so an older dedicated frame can never replace it. Turning the option off first
-binds a pending frame that was never shown. If the copy device cannot wait for
-host sampling of a slot, it skips that copy rather than overwrite the slot.
+binds a pending frame that was never shown.
+
+The copy device selects only unreserved slots with completed host samples.
+It retains the cross-device wait on the completed value for ordering. If no
+slot qualifies, the frame is dropped before submission and the next update
+copies a full frame. The host defers presenting a pending frame if doing so
+would leave fewer than two writable slots for successive updates. This lets
+the copy device alternate between a complete base and a destination while
+the host is behind. The latest pending frame stays available for retry even
+if painting stops. The host flushes once when sampling falls behind.
 When a Present is busy, occluded or fails after the host signalled its
 sample, the host context is flushed so the copy device does not wait on a
 signal that never reached the GPU. A busy or occluded Present could not be
@@ -165,7 +182,7 @@ polling again, leaving the new notification to repeat the cycle. Microsoft's
 [ResetEvent contract](https://learn.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-resetevent)
 allows clearing that state. The correction resets once before the first new
 registration, never afterward; reset failure uses the existing bounded fallback.
-The authoritative fence still owns every completion decision.
+At that revision the fence owned every completion decision.
 
 A real Win32 event-reuse regression fails before the change and passes afterward,
 including immediate new-notification preservation. Hardware checks also pass.

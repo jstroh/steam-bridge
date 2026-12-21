@@ -1,6 +1,6 @@
 # Current Work Checkpoint
 
-Last reviewed: 2026-11-29 UTC
+Last reviewed: 2026-12-21 UTC
 
 This is the replace-in-place recovery checkpoint described in
 [`AGENTS.md`](../../AGENTS.md). Earlier checkpoints, from the 2026-07 release
@@ -11,6 +11,23 @@ Standing architecture decisions live in the
 [presenter plan](native-overlay-presenter-plan.md).
 
 ## Active goal
+
+Keep Windows texture copies moving when the compositor delays a host fence.
+The [copy-completion notes](windows-copy-completion.md) cover the new host
+event query and dedicated ring policy. With sampling held, the previous
+selector queued the fifth copy behind an unfinished sample. The ready-only
+selector and deferred presentation passed the same model, including repeated
+partial updates. A separate model now recognizes a completed host copy while
+the fence is still pending. Neither model establishes a driver fix.
+
+Run the Windows WARP test with the real SDK, then qualify a signed candidate
+on affected hardware. Exercise the visible-window pressure test, repeated
+focus changes, overlay transitions, partial updates and both copy modes.
+Record stalls, producer ownership and the last visible frame. Keep
+[WIN-COPY-FENCE-DWM-FREEZE-001](test-findings-ledger.md#win-copy-fence-dwm-freeze-001--open)
+open pending that evidence. This is a source change only.
+
+## Prior Windows menu candidate
 
 Prepare a separate 0.4.20 source candidate for native Windows menu geometry.
 An ordinary caption move and exact inverse restored the original client and
@@ -174,7 +191,7 @@ reused. Preserve the strict latest-version check and all release-proof gates.
 The 0.4.16 record below is kept as history.
 
 
-Committed source-only dedicated-copy correction (2026-11-21): ring selection
+Superseded dedicated-copy selection policy (2026-11-21): ring selection
 prefers an unreserved slot whose last host-sampling fence value is already
 complete. When no such slot exists, selection falls back to the original slot
 and preserves its GPU wait and fatal deadline. It does not drop indefinitely.

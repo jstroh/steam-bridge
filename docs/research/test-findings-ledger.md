@@ -1198,19 +1198,28 @@ GPU wait on the host's per-slot sampled fence (`import_shared_texture_dedicated`
 because the host's Signal is spread across the same host contexts. That reading
 fits the mechanism but is not trace-confirmed for the dedicated stall.
 
-A candidate repair, not implemented: choose only ring slots whose sampled fence
-has already completed (a non-blocking CPU `GetCompletedValue`) and drop the frame
-otherwise, instead of queuing a GPU wait on the host. Separately, reconsider
-whether a copy timeout should force an application restart while neither device
-is removed.
+A source candidate now limits reuse to slots whose sampling has completed.
+The host defers presentation to keep room for the next partial update.
+On the host copy path, a completed event query can prove the producer read
+finished even when the broader fence is late. An unproven submitted copy
+still has the original deadline and recovery requirements. See the
+[completion rules](windows-copy-completion.md#implementation).
 
-**Repeat only when** the copy-completion or ring-reuse path changes, a signed
-candidate can run the same focus-cycle protocol on affected hybrid hardware,
-or a trace is needed for a dedicated-device stall.
+The previous selection policy blocked on the fifth frame in a frozen-sampling
+model. The new policy passed 360 submissions in that model. A separate
+host model exercised the completed-query case and rejected missing or
+incomplete proof. Neither model exercises the compositor. A long Present
+can still prevent query polling if the query was pending on entry.
+
+**Repeat only when** the completion or ring logic changes, a signed candidate
+can run the visible-window pressure test and focus-cycle protocol on affected
+hardware, or a trace is needed for a dedicated-device stall. Use the WARP
+copy test for real event-query and slot-reuse checks independent of the
+interactive hardware test.
 Local unsigned builds cannot load under Smart App Control, so testing a repair
 needs a signed build (`WIN-DEV-BUILDSCRIPT-CONTROL-001`).
 References: [renderer](../../crates/native/src/windows_d3d11.rs)
-(`import_shared_texture_dedicated` holds the sampled-fence `Wait`),
+(`import_shared_texture_dedicated` waits only on verified completed samples),
 [first-failure diagnostics](../electron.md). The WPR trace, focus logs and
 consumer reports are kept with the QA evidence outside the repository.
 

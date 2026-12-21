@@ -1662,11 +1662,31 @@ test("Windows standalone D3D host uses native chrome, app menus, and high-refres
   assert.match(d3dSource, /STEAM_BRIDGE_QA_FORCE_D3D11_QUERY_COMPLETION/);
   assert.match(
     d3dSource,
-    /legacy_query_slots[\s\S]*?CreateQuery\(&query_desc[\s\S]*?query: Some/
+    /legacy_query_slots[\s\S]*?CreateQuery\(&query_desc[\s\S]*?query: OnceLock::from/
   );
   assert.match(
     d3dSource,
-    /SharedTextureCopyCompletion::Query[\s\S]*?context_lock[\s\S]*?\.lock\(\)[\s\S]*?\.GetData\(/
+    /SharedTextureCopyCompletion::Query[\s\S]*?context_lock\.try_lock\(\)[\s\S]*?Ok\(_guard\)[\s\S]*?host_copy_event_result\(context, query\)/
+  );
+  assert.match(
+    d3dSource,
+    /unsafe fn host_copy_event_result[\s\S]*?context\.vtable\(\)\.GetData[\s\S]*?D3D11_ASYNC_GETDATA_DONOTFLUSH[\s\S]*?\(result\.0, completed\)/
+  );
+  const hostSubmit = d3dSource.slice(
+    d3dSource.indexOf("self.context.CopySubresourceRegion("),
+    d3dSource.indexOf("Some(AsyncCopySubmission::Query { reservation, query }) =>")
+  );
+  assert.match(
+    hostSubmit,
+    /CopySubresourceRegion\([\s\S]*?slot\.host\.mark\(&self\.context, query\);[\s\S]*?context4\.Signal\(&fence, fence_value\)[\s\S]*?self\.context\.Flush\(\);/
+  );
+  assert.match(
+    d3dSource,
+    /capture_host_copy_proofs\(&self\.context, &self\.shared_texture_copy_slots\);[\s\S]*?swap_chain\.Present\(present_sync_interval, present_flags\)/
+  );
+  assert.match(
+    d3dSource,
+    /fence: dedicated\.copy_fence\.clone\(\),\s*fence_value: copy_value,\s*host_probe: None/
   );
   assert.match(
     d3dSource,
@@ -1678,7 +1698,11 @@ test("Windows standalone D3D host uses native chrome, app menus, and high-refres
   );
   assert.match(
     d3dSource,
-    /self\.context\.End\(&query\);[\s\S]*?self\.context\.Flush\(\);[\s\S]*?SharedTextureCopyCompletion::Query/
+    /unsafe fn mark\([\s\S]*?context\.End\(query\);\s*self\.proven\.store\(false,[\s\S]*?self\.armed\.store\(true,/
+  );
+  assert.match(
+    d3dSource,
+    /Some\(AsyncCopySubmission::Query \{ reservation, query \}\) =>[\s\S]*?slot\.host\.mark\(&self\.context, &query\);[\s\S]*?self\.context\.Flush\(\);[\s\S]*?SharedTextureCopyCompletion::Query/
   );
   assert.match(d3dSource, /SHARED_TEXTURE_COPY_SLOT_COUNT: usize = 2/);
   assert.match(d3dSource, /SharedTextureImportSubmission::Dropped/);

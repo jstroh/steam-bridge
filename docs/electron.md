@@ -272,6 +272,14 @@ the application. Do not enlarge timeouts or recycle the producer to hide this
 failure. The synchronous compatibility call `updateSharedTexture()` has the
 same unsafe-error rule.
 
+On Windows the host can confirm a finished copy with a D3D11 event query
+when the host fence is late. `sharedTextureCopy.fenceWait.queryRecoveryCount`
+counts those recoveries. Dedicated copies avoid overwriting a texture still
+in use by the host. During a stall, presentation can hold the last displayed
+frame while newer updates accumulate. The [completion rules](research/windows-copy-completion.md#implementation)
+preserve the existing timeout for submitted copies and producer ownership
+on failure.
+
 After one Windows copy fails terminally, later submissions are rejected, usually
 with a generic "previously stalled" message, and one of those rejections can
 reach JavaScript before the original failure does. Synchronous submission
