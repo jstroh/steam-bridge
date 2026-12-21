@@ -5,4 +5,6 @@ vendor/minimatch3/** text eol=lf
 vendor/minimatch5/** text eol=lf
 vendor/minimatch9/** text eol=lf
 vendor/minimatch10/** text eol=lf
+vendor/glob-compat/** text eol=lf
+vendor/gyp-tar/** text eol=lf
 vendor/archives/*.tgz binary

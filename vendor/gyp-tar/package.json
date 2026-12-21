@@ -1,0 +1,9 @@
+{
+  "name": "steam-bridge-build-gyp-tar",
+  "version": "1.0.0",
+  "private": true,
+  "main": "index.cjs",
+  "dependencies": {
+    "tar-engine": "npm:tar@8.1.12"
+  }
+}
