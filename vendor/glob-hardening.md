@@ -3,8 +3,8 @@
 These are explicitly named, private local derivatives, not upstream releases
 and not dependencies of the published Steam Bridge runtime. Their original
 Blue Oak/ISC licenses and authorship remain in each source directory and
-archive. Existing builder, ASAR, downloader and legacy glob versions remain
-unchanged; callback and callable-module APIs are not replaced by newer majors.
+archive. Builder, ASAR and downloader versions remain unchanged. The two
+build adapters described below preserve their callers' existing interfaces.
 
 [The provenance inventory](glob-hardening-provenance.json) pins all five
 upstream npm archive integrities and source commits, every original/derived
@@ -47,6 +47,26 @@ complete regular-expression or matching DoS immunity. Extreme legacy patterns
 that exceed the new allocation budget now fail explicitly, not with a silent
 partial match. Ordinary caller patterns, defaults wrappers, CJS/ESM imports and
 real ASAR3/4 unpacking are regression-tested.
+
+## Build adapters
+
+ASAR 3 in both builder and Windows installer promisifies `glob.glob`. The
+copy of rimraf used by temp also calls glob directly, checks for magic and
+uses synchronous results. [glob-compat](glob-compat/index.cjs) implements
+those calls on glob 14. It keeps sorted matches by default and treats native
+Windows separators as paths. ASAR 4 retains the separate glob 13 derivative.
+
+The release tools use tar 8's explicit synchronous methods and read entry
+bodies during enumeration. Builder uses asynchronous file creation and
+extraction. [gyp-tar](gyp-tar/index.cjs) adapts node-gyp's remaining streamed
+header download to tar 8's input iterator and waits for extraction to finish.
+Both adapters use npm aliases to keep engine resolution separate from the
+caller overrides. Neither is a general replacement for the entire old API.
+
+`tests/build-glob-policy.test.cjs` checks installed copies, integrity and
+archive bytes, then exercises real ASAR packing, deletion of temporary files
+and both modes of header extraction. Remove the adapters when the callers can
+use the modern APIs directly.
 
 ## Selection and verification
 

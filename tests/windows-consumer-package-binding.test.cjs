@@ -30,7 +30,7 @@ function fixture(callback) {
     };
     for (const [file, bytes] of Object.entries(files)) fs.writeFileSync(path.join(installed, file), bytes);
     const archive = path.join(root, "candidate.tgz");
-    tar.create({ cwd: installed, file: archive, sync: true, gzip: true, portable: true, noMtime: true, prefix: "package" }, Object.keys(files));
+    tar.createSync({ cwd: installed, file: archive, gzip: true, portable: true, noMtime: true, prefix: "package" }, Object.keys(files));
     const digest = file => crypto.createHash("sha256").update(fs.readFileSync(file)).digest("hex");
     const sha256 = digest(archive);
     const candidate = inspectCandidatePackage(archive, sha256);

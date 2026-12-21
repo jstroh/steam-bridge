@@ -20,8 +20,16 @@ selector and deferred presentation passed the same model, including repeated
 partial updates. A separate model now recognizes a completed host copy while
 the fence is still pending. Neither model establishes a driver fix.
 
-Run the Windows WARP test with the real SDK, then qualify a signed candidate
-on affected hardware. Exercise the visible-window pressure test, repeated
+[CI 50743357284](https://github.com/jstroh/steam-bridge/actions/runs/50743357284)
+at `c98ccef` passed the Windows software-rendered test that delays a host
+fence and reuses its query. The Windows native suite passed 130 tests with
+14 ignored. The separate npm audit failed. The build lock refresh includes
+[compatibility adapters](../../vendor/glob-hardening.md#build-adapters)
+for older build callers and moves the archive checks to tar 8. It leaves
+the published package interface and the dependency gate unchanged.
+
+Verify CI on the combined source and qualify a signed candidate on affected
+hardware. Exercise the visible-window pressure test, repeated
 focus changes, overlay transitions, partial updates and both copy modes.
 Record stalls, producer ownership and the last visible frame. Keep
 [WIN-COPY-FENCE-DWM-FREEZE-001](test-findings-ledger.md#win-copy-fence-dwm-freeze-001--open)

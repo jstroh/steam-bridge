@@ -240,11 +240,10 @@ function inspectNpmPackageTarball(tarballPath, label) {
     fs.mkdirSync(extractRoot);
     const seen = new Set();
     let totalSize = 0;
-    tar.list({
+    tar.listSync({
       file: snapshot,
-      sync: true,
       strict: true,
-      onReadEntry(entry) {
+      onEntry(entry) {
         const entryPath = String(entry.path || "");
         assert.equal(entry.type, "File", `${label} contains unsupported entry type ${entry.type}`);
         assert.ok(entryPath.startsWith("package/"), `${label} contains a file outside package/`);
@@ -258,10 +257,9 @@ function inspectNpmPackageTarball(tarballPath, label) {
         assert.ok(totalSize <= 128 * 1024 * 1024, `${label} expands beyond the supported size`);
       }
     });
-    tar.extract({
+    tar.extractSync({
       cwd: extractRoot,
       file: snapshot,
-      sync: true,
       strict: true,
       preservePaths: false,
       unlink: true
@@ -702,7 +700,7 @@ function selfTest() {
     fs.writeFileSync(path.join(packageRoot, "README.md"), "synthetic canonical package");
     const syntheticRuntimeFiles = ["steam_bridge_native.win32-x64-msvc.node", "steam_api64.dll", "sdkencryptedappticket64.dll"];
     for (const name of syntheticRuntimeFiles) fs.writeFileSync(path.join(packageRoot, name), "synthetic native, never loaded");
-    tar.create({ cwd: packageRoot, file: tarball, sync: true, gzip: true, portable: true, noMtime: true, prefix: "package" },
+    tar.createSync({ cwd: packageRoot, file: tarball, gzip: true, portable: true, noMtime: true, prefix: "package" },
       ["package.json", "README.md", ...syntheticRuntimeFiles]);
     const bytes = fs.readFileSync(tarball);
     const bundleDir = path.join(tempRoot, "win-unpacked-source");
@@ -710,8 +708,8 @@ function selfTest() {
     fs.writeFileSync(path.join(bundleDir, "SteamBridgeSmoke.exe"), "signed app");
     fs.writeFileSync(path.join(bundleDir, "resources", "app.asar"), "asar bytes");
     const bundleInspection = inspectCandidateDirectory(bundleDir);
-    tar.create(
-      { cwd: bundleDir, file: bundleArchive, sync: true, portable: true, noMtime: true, prefix: "win-unpacked" },
+    tar.createSync(
+      { cwd: bundleDir, file: bundleArchive, portable: true, noMtime: true, prefix: "win-unpacked" },
       bundleInspection.files.map((entry) => entry.relativePath)
     );
     const bundleBytes = fs.readFileSync(bundleArchive);
@@ -1126,11 +1124,10 @@ function createDocumentationOnlySelfTestTarball(tempRoot, name, version, readme,
   fs.writeFileSync(path.join(sourceRoot, "index.js"), `${runtime}\n`);
   const syntheticRuntimeFiles = ["steam_bridge_native.win32-x64-msvc.node", "steam_api64.dll", "sdkencryptedappticket64.dll"];
   for (const file of syntheticRuntimeFiles) fs.writeFileSync(path.join(sourceRoot, file), "synthetic native, never loaded");
-  tar.create(
+  tar.createSync(
     {
       cwd: sourceRoot,
       file: tarball,
-      sync: true,
       gzip: true,
       portable: true,
       noMtime: true,

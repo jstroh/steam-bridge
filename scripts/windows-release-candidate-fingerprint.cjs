@@ -187,11 +187,10 @@ function verifyBundleArchiveContent(archivePath, expectedFingerprint, rootDirect
       BigInt(expected.totalSize) + BigInt(expected.fileCount) * 16384n + 10n * 1024n * 1024n;
     copyStableRegularFile(archivePath, snapshot, maxArchiveBytes);
     let archiveTotalSize = 0;
-    tar.list({
+    tar.listSync({
       file: snapshot,
-      sync: true,
       strict: true,
-      onReadEntry(entry) {
+      onEntry(entry) {
         const entryPath = String(entry.path || "");
         validateArchiveEntryPath(entryPath, rootDirectory);
         const portableKey = entryPath.replace(/\/$/, "").normalize("NFC").toLowerCase();
@@ -208,10 +207,9 @@ function verifyBundleArchiveContent(archivePath, expectedFingerprint, rootDirect
     });
     assert.equal(archiveFileCount, expected.fileCount, "Archive file count differs from the content fingerprint.");
     assert.equal(archiveTotalSize, expected.totalSize, "Archive total size differs from the content fingerprint.");
-    tar.extract({
+    tar.extractSync({
       cwd: extractionRoot,
       file: snapshot,
-      sync: true,
       strict: true,
       preservePaths: false,
       unlink: true
@@ -630,8 +628,8 @@ function selfTest() {
     }
 
     const archive = path.join(tempRoot, "bundle.tar");
-    tar.create(
-      { cwd: bundle, file: archive, sync: true, portable: true, noMtime: true, prefix: "win-unpacked" },
+    tar.createSync(
+      { cwd: bundle, file: archive, portable: true, noMtime: true, prefix: "win-unpacked" },
       inspected.files.map((entry) => entry.relativePath)
     );
     const archiveSha256 = hashFileSha256(archive);
@@ -663,20 +661,20 @@ function selfTest() {
     };
     verifyBundleArchiveContent(archive, originalFingerprint, "win-unpacked");
     const wrongRootArchive = path.join(tempRoot, "wrong-root.tar");
-    tar.create(
-      { cwd: bundle, file: wrongRootArchive, sync: true, portable: true, noMtime: true, prefix: "other-root" },
+    tar.createSync(
+      { cwd: bundle, file: wrongRootArchive, portable: true, noMtime: true, prefix: "other-root" },
       inspected.files.map((entry) => entry.relativePath)
     );
     assert.throws(() => verifyBundleArchiveContent(wrongRootArchive, originalFingerprint, "win-unpacked"));
     const duplicateArchive = path.join(tempRoot, "duplicate.tar");
-    tar.create(
-      { cwd: bundle, file: duplicateArchive, sync: true, portable: true, noMtime: true, prefix: "win-unpacked" },
+    tar.createSync(
+      { cwd: bundle, file: duplicateArchive, portable: true, noMtime: true, prefix: "win-unpacked" },
       ["z.txt", "z.txt"]
     );
     assert.throws(() => verifyBundleArchiveContent(duplicateArchive, originalFingerprint, "win-unpacked"));
     const directoryArchive = path.join(tempRoot, "directory-entry.tar");
-    tar.create(
-      { cwd: bundle, file: directoryArchive, sync: true, portable: true, noMtime: true, prefix: "win-unpacked" },
+    tar.createSync(
+      { cwd: bundle, file: directoryArchive, portable: true, noMtime: true, prefix: "win-unpacked" },
       ["nested"]
     );
     assert.throws(() => verifyBundleArchiveContent(directoryArchive, originalFingerprint, "win-unpacked"));

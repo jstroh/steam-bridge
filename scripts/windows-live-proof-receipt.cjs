@@ -1192,7 +1192,7 @@ function runGeneratorSelfTest() {
     const tarball = path.join(tempRoot, "candidate.tgz");
     const packagedTar = path.join(__dirname, "windows-consumer-tar.cjs");
     const tar = fs.existsSync(packagedTar) ? require(packagedTar) : require("tar");
-    tar.create({ cwd: consumerDirectory, file: tarball, sync: true, gzip: true, portable: true, noMtime: true, prefix: "package" },
+    tar.createSync({ cwd: consumerDirectory, file: tarball, gzip: true, portable: true, noMtime: true, prefix: "package" },
       ["package.json", ...Object.keys(runtimeBytes), "dist/electron.js", "templates/electron-input-preload.cjs"]);
     const tarballBytes = fs.readFileSync(tarball);
     const fingerprint = fingerprintCandidateDirectory(candidateDirectory);

@@ -67,7 +67,6 @@ const requirements = [
   [builderRequire, "minimatch", "minimatch10", "10.2.6-steam-bridge.1"],
   [universalRequire, "minimatch", "minimatch9", "9.0.9-steam-bridge.1"],
   [asar3Require, "minimatch", "minimatch3", "3.1.5-steam-bridge.1"],
-  [Module.createRequire(asar3Require.resolve("glob")), "minimatch", "minimatch3", "3.1.5-steam-bridge.1"],
   [Module.createRequire(require.resolve("dir-compare")), "minimatch", "minimatch3", "3.1.5-steam-bridge.1"],
   [filelistRequire, "minimatch", "minimatch5", "5.1.9-steam-bridge.1"]
 ];
@@ -83,8 +82,97 @@ test("actual build callers load the reviewed matching-major derivatives", () => 
       assert.deepEqual(fs.readFileSync(path.join(installed, entry)), fs.readFileSync(path.join(source, entry)), `${directory}/${entry}`);
     }
   }
-  assert.equal(asar3Require("glob/package.json").version, "7.2.3");
+  assert.equal(asar3Require("glob/package.json").name, "steam-bridge-build-glob-compat");
   assert.equal(builderRequire("app-builder-lib/package.json").version, "26.18.1");
+});
+
+const installerRequire = Module.createRequire(require.resolve("electron-winstaller"));
+const tempRequire = Module.createRequire(require.resolve("temp"));
+const gypRequire = Module.createRequire(require.resolve("node-gyp/package.json"));
+
+test("build adapters match their source, immutable archives and installed callers", () => {
+  const root = require("../package.json");
+  const lock = require("../package-lock.json");
+  const tar = require("tar");
+  assert.equal(builderRequire.resolve("tar"), require.resolve("tar"));
+  assert.equal(require("tar/package.json").version, "8.1.12");
+  const installerAsar = Module.createRequire(installerRequire.resolve("@electron/asar"));
+  const rimraf = Module.createRequire(tempRequire.resolve("rimraf"));
+  for (const [directory, dep, version, callers] of [
+    ["glob-compat", "glob", "14.0.9", [asar3Require, installerAsar, rimraf]],
+    ["gyp-tar", "tar", "8.1.12", [gypRequire]]
+  ]) {
+    const name = `steam-bridge-build-${directory}`;
+    const filename = `${name}-1.0.0.tgz`;
+    const source = path.join(__dirname, "../vendor", directory);
+    const file = path.join(__dirname, "../vendor/archives", filename);
+    const url = root.devDependencies[name];
+    assert.match(url, /^https:\/\/raw\.githubusercontent\.com\/jstroh\/steam-bridge\/[a-f0-9]{40}\/vendor\/archives\//);
+    assert.equal(new URL(url).pathname.split("/").pop(), filename);
+    const integrity = "sha512-" + createHash("sha512").update(fs.readFileSync(file)).digest("base64");
+    const archived = [];
+    tar.listSync({ file, strict: true, onEntry(entry) {
+      assert.equal(entry.type, "File");
+      assert.ok(["package/index.cjs", "package/package.json"].includes(entry.path));
+      archived.push(entry.path);
+      assert.deepEqual(Buffer.from(entry.bytes()), fs.readFileSync(path.join(source, path.basename(entry.path))));
+    } });
+    assert.deepEqual(archived.sort(), ["package/index.cjs", "package/package.json"]);
+    for (const [caller, id] of [[require, name], ...callers.map(caller => [caller, dep])]) {
+      const installed = path.dirname(caller.resolve(id + "/package.json"));
+      const key = path.relative(path.join(__dirname, ".."), installed).replace(/\\/g, "/");
+      const record = lock.packages[key];
+      assert.equal(record.dev, true, key);
+      assert.equal(record.resolved, url);
+      assert.equal(record.integrity, integrity);
+      for (const entry of ["index.cjs", "package.json"]) {
+        assert.deepEqual(fs.readFileSync(path.join(installed, entry)), fs.readFileSync(path.join(source, entry)));
+      }
+      const engine = Module.createRequire(caller.resolve(id))(dep + "-engine/package.json");
+      assert.equal(engine.name, dep);
+      assert.equal(engine.version, version);
+    }
+  }
+});
+
+test("temp's rimraf still distinguishes literal names, callbacks and synchronous wildcards", async () => {
+  const rimraf = tempRequire("rimraf");
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "bridge-rimraf-"));
+  try {
+    for (const file of ["literal[1]", "literal1", "first.tmp", "second.log"]) {
+      fs.writeFileSync(path.join(root, file), "");
+    }
+    const remove = require("node:util").promisify(rimraf);
+    await remove(path.join(root, "literal[1]"));
+    await remove(path.join(root, "*.tmp"));
+    rimraf.sync(path.join(root, "*.{log,txt}"));
+    assert.deepEqual(fs.readdirSync(root), ["literal1"]);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("node-gyp can extract filtered headers from a file or a streamed response", async () => {
+  const { pipeline } = require("node:stream/promises");
+  const tar = gypRequire("tar");
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "bridge-headers-"));
+  try {
+    fs.writeFileSync(path.join(root, "node.h"), "header");
+    fs.writeFileSync(path.join(root, "README"), "ignored");
+    const file = path.join(root, "headers.tgz");
+    require("tar").createSync({ cwd: root, file, gzip: true, prefix: "package" }, ["node.h", "README"]);
+    for (const mode of ["file", "stream"]) {
+      const cwd = path.join(root, mode);
+      fs.mkdirSync(cwd);
+      const options = { cwd, strip: 1, filter: name => name.endsWith(".h"), onwarn: assert.fail };
+      if (mode === "file") await tar.extract({ ...options, file });
+      else await pipeline(fs.createReadStream(file), tar.extract(options));
+      assert.deepEqual(fs.readdirSync(cwd), ["node.h"]);
+      assert.equal(fs.readFileSync(path.join(cwd, "node.h"), "utf8"), "header");
+    }
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });
 
 function walkFiles(root, relative = "") {
@@ -118,7 +206,7 @@ function control(caller, modern) {
   return original.exports;
 }
 
-test("retained dependency archives equal their complete reviewed source inventories", async () => {
+test("retained dependency archives equal their complete reviewed source inventories", () => {
   const tar = require("tar");
   for (const pin of provenance.packages) {
     const archivePath = path.join(__dirname, "..", pin.archive.path);
@@ -127,13 +215,11 @@ test("retained dependency archives equal their complete reviewed source inventor
     assert.equal("sha512-" + createHash("sha512").update(bytes).digest("base64"), pin.archive.integrity);
     const contents = new Map();
     const seen = new Set();
-    await tar.t({ file: archivePath, onReadEntry(entry) {
+    tar.listSync({ file: archivePath, onEntry(entry) {
       assert.equal(entry.type, "File");
       assert.equal(seen.has(entry.path), false, `duplicate archive entry: ${entry.path}`);
       seen.add(entry.path);
-      const chunks = [];
-      entry.on("data", chunk => chunks.push(chunk));
-      entry.on("end", () => contents.set(entry.path, Buffer.concat(chunks)));
+      contents.set(entry.path, Buffer.from(entry.bytes()));
     } });
     assert.deepEqual([...contents.keys()].sort(), pin.files.map(entry => `package/${entry.path}`).sort());
     for (const file of pin.files) {
@@ -294,11 +380,17 @@ test("real ASAR3/4 packaging callers retain native-file unpacking contracts", as
     fs.writeFileSync(path.join(other, "main.js"), "module.exports = 480;\n");
     fs.writeFileSync(path.join(other, "ignored.node"), "different fixture");
     assert.equal(require("dir-compare").compareSync(src, other, { includeFilter: "*.js", compareContent: true }).same, true);
-    for (const [name, api] of [["old", builderRequire("@electron/asar")], ["current", require("@electron/asar")]]) {
+    fs.writeFileSync(path.join(src, ".config"), "hidden");
+    for (const [name, api] of [
+      ["builder", builderRequire("@electron/asar")],
+      ["installer", installerRequire("@electron/asar")],
+      ["current", require("@electron/asar")]
+    ]) {
       const dest = path.join(root, `${name}.asar`);
       await api.createPackageWithOptions(src, dest, { unpack: "**/*.node" });
       assert.equal(fs.readFileSync(dest + ".unpacked/nested/fixture.node", "utf8"), "not an executable");
       assert.ok(api.listPackage(dest).map(entry => entry.replace(/\\/g, "/")).includes("/main.js"));
+      assert.equal(api.extractFile(dest, ".config").toString(), "hidden");
       assert.equal(api.extractFile(dest, "main.js").toString(), "module.exports = 480;\n");
     }
   } finally {

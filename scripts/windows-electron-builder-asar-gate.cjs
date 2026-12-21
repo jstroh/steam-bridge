@@ -701,11 +701,10 @@ function createDeterministicBundleArchive(appDir, archivePath, inspection = insp
   const files = inspection.files.map((entry) => entry.relativePath);
   assert.ok(files.length > 0, "Packaged Windows bundle must contain files before archiving");
   fs.rmSync(archivePath, { force: true });
-  tar.create(
+  tar.createSync(
     {
       cwd: appDir,
       file: archivePath,
-      sync: true,
       portable: true,
       noMtime: true,
       prefix: "win-unpacked"
@@ -936,7 +935,7 @@ function selfTest() {
     assert.equal(firstArchive.fileCount, 2);
     const extractedBundleDir = path.join(tempRoot, "extracted");
     fs.mkdirSync(extractedBundleDir);
-    tar.extract({ cwd: extractedBundleDir, file: path.join(tempRoot, "first.tar"), sync: true });
+    tar.extractSync({ cwd: extractedBundleDir, file: path.join(tempRoot, "first.tar") });
     assert.equal(
       fs.readFileSync(path.join(extractedBundleDir, "win-unpacked", "app.exe"), "utf8"),
       "executable bytes",

@@ -81,7 +81,7 @@ function inspectCandidatePackage(tarball, expectedSha256) {
   const files = [];
   const manifestChunks = [];
   let totalSize = 0;
-  tar.list({ sync: true, strict: true, onReadEntry(entry) {
+  tar.listSync({ input: archiveBytes, strict: true, onEntry(entry) {
     assert.equal(entry.type, "File", "Candidate TGZ contains a link or unsupported entry.");
     validateEntryPath(entry.header.path);
     validateEntryPath(entry.path);
@@ -102,17 +102,15 @@ function inspectCandidatePackage(tarball, expectedSha256) {
     let received = 0;
     const isManifest = entry.path === "package/package.json";
     if (isManifest) assert.ok(entry.size <= 1024 * 1024, "Candidate package metadata exceeds its size bound.");
-    entry.on("data", chunk => {
+    for (const chunk of entry.body) {
       received += chunk.length;
       assert.ok(received <= entry.size, "Candidate TGZ entry exceeds its declared size.");
       digest.update(chunk);
       if (isManifest) manifestChunks.push(chunk);
-    });
-    entry.on("end", () => {
-      assert.equal(received, entry.size, "Candidate TGZ entry is truncated.");
-      files.push({ relativePath: entry.path.slice("package/".length), size: received, sha256: digest.digest("hex") });
-    });
-  } }).end(archiveBytes);
+    }
+    assert.equal(received, entry.size, "Candidate TGZ entry is truncated.");
+    files.push({ relativePath: entry.path.slice("package/".length), size: received, sha256: digest.digest("hex") });
+  } });
   files.sort((left, right) => Buffer.compare(Buffer.from(left.relativePath), Buffer.from(right.relativePath)));
   assert.equal(files.length, seen.size, "Candidate inventory is incomplete.");
   const fingerprint = fingerprintFileInventory(files);
