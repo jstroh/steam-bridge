@@ -4,6 +4,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
+const { createCandidateArchive } = require("../scripts/windows-release-candidate-fingerprint.cjs");
 const tar = require("tar");
 const zlib = require("node:zlib");
 const { spawnSync } = require("node:child_process");
@@ -30,7 +31,7 @@ function fixture(callback) {
     };
     for (const [file, bytes] of Object.entries(files)) fs.writeFileSync(path.join(installed, file), bytes);
     const archive = path.join(root, "candidate.tgz");
-    tar.createSync({ cwd: installed, file: archive, gzip: true, portable: true, noMtime: true, prefix: "package" }, Object.keys(files));
+    createCandidateArchive(tar, { cwd: installed, file: archive, gzip: true, portable: true, noMtime: true, prefix: "package" }, Object.keys(files));
     const digest = file => crypto.createHash("sha256").update(fs.readFileSync(file)).digest("hex");
     const sha256 = digest(archive);
     const candidate = inspectCandidatePackage(archive, sha256);
@@ -39,6 +40,36 @@ function fixture(callback) {
     fs.rmSync(root, { recursive: true, force: true });
   }
 }
+
+test("Windows archives retain files with missing path IDs and reject a different opened file", t =>
+  fixture(({ root, installed, digest, candidate, files }) => {
+    const file = path.join(root, "windows.tgz");
+    const options = { cwd: installed, file, prefix: "package", gzip: true, portable: true, noMtime: true };
+    const { lstatSync, fstatSync } = fs;
+    let missing;
+    t.mock.method(fs, "lstatSync", (name, opts) => {
+      const stats = lstatSync(name, opts);
+      if (stats.isFile() && opts?.bigint) {
+        for (const key of missing) stats[key] = 0n;
+      }
+      return stats;
+    });
+    for (missing of [["dev"], ["ino"], ["dev", "ino"]]) {
+      createCandidateArchive(tar, options, Object.keys(files));
+      const repacked = inspectCandidatePackage(file, digest(file));
+      assert.deepEqual(repacked.binding.contentFingerprint, candidate.binding.contentFingerprint);
+    }
+
+    // The path has no identifiers. Only the second handle reveals the change.
+    let opened = 0;
+    t.mock.method(fs, "fstatSync", (fd, opts) => {
+      const stats = fstatSync(fd, opts);
+      if (opts?.bigint && ++opened === 2) stats.ino += 1n;
+      return stats;
+    });
+    assert.throws(() => createCandidateArchive(tar, options, ["README.md"]), /file changed between lstat and open/);
+  })
+);
 
 test("complete ordinary install binds exact TGZ metadata and all seven synthetic files", () => fixture(({ installed, candidate, sha256 }) => {
   assert.deepEqual(verifyInstalledPackage(installed, candidate), candidate.binding);

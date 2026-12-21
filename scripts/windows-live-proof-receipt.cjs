@@ -6,6 +6,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const {
+  createCandidateArchive,
   createCandidateBinding,
   fingerprintCandidateDirectory,
   hashCanonicalJson,
@@ -1192,7 +1193,7 @@ function runGeneratorSelfTest() {
     const tarball = path.join(tempRoot, "candidate.tgz");
     const packagedTar = path.join(__dirname, "windows-consumer-tar.cjs");
     const tar = fs.existsSync(packagedTar) ? require(packagedTar) : require("tar");
-    tar.createSync({ cwd: consumerDirectory, file: tarball, gzip: true, portable: true, noMtime: true, prefix: "package" },
+    createCandidateArchive(tar, { cwd: consumerDirectory, file: tarball, gzip: true, portable: true, noMtime: true, prefix: "package" },
       ["package.json", ...Object.keys(runtimeBytes), "dist/electron.js", "templates/electron-input-preload.cjs"]);
     const tarballBytes = fs.readFileSync(tarball);
     const fingerprint = fingerprintCandidateDirectory(candidateDirectory);

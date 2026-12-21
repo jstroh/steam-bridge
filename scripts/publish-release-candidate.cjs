@@ -8,6 +8,7 @@ const path = require("node:path");
 const { spawnSync } = require("node:child_process");
 const tar = require("tar");
 const {
+  createCandidateArchive,
   createCandidateBinding,
   inspectCandidateDirectory,
   verifyBundleArchiveContent
@@ -700,7 +701,7 @@ function selfTest() {
     fs.writeFileSync(path.join(packageRoot, "README.md"), "synthetic canonical package");
     const syntheticRuntimeFiles = ["steam_bridge_native.win32-x64-msvc.node", "steam_api64.dll", "sdkencryptedappticket64.dll"];
     for (const name of syntheticRuntimeFiles) fs.writeFileSync(path.join(packageRoot, name), "synthetic native, never loaded");
-    tar.createSync({ cwd: packageRoot, file: tarball, gzip: true, portable: true, noMtime: true, prefix: "package" },
+    createCandidateArchive(tar, { cwd: packageRoot, file: tarball, gzip: true, portable: true, noMtime: true, prefix: "package" },
       ["package.json", "README.md", ...syntheticRuntimeFiles]);
     const bytes = fs.readFileSync(tarball);
     const bundleDir = path.join(tempRoot, "win-unpacked-source");
@@ -708,7 +709,8 @@ function selfTest() {
     fs.writeFileSync(path.join(bundleDir, "SteamBridgeSmoke.exe"), "signed app");
     fs.writeFileSync(path.join(bundleDir, "resources", "app.asar"), "asar bytes");
     const bundleInspection = inspectCandidateDirectory(bundleDir);
-    tar.createSync(
+    createCandidateArchive(
+      tar,
       { cwd: bundleDir, file: bundleArchive, portable: true, noMtime: true, prefix: "win-unpacked" },
       bundleInspection.files.map((entry) => entry.relativePath)
     );
@@ -1124,7 +1126,8 @@ function createDocumentationOnlySelfTestTarball(tempRoot, name, version, readme,
   fs.writeFileSync(path.join(sourceRoot, "index.js"), `${runtime}\n`);
   const syntheticRuntimeFiles = ["steam_bridge_native.win32-x64-msvc.node", "steam_api64.dll", "sdkencryptedappticket64.dll"];
   for (const file of syntheticRuntimeFiles) fs.writeFileSync(path.join(sourceRoot, file), "synthetic native, never loaded");
-  tar.createSync(
+  createCandidateArchive(
+    tar,
     {
       cwd: sourceRoot,
       file: tarball,

@@ -7,6 +7,7 @@ const { pathToFileURL } = require("node:url");
 const { spawnSync } = require("node:child_process");
 const { createHash } = require("node:crypto");
 const test = require("node:test");
+const { createCandidateArchive } = require("../scripts/windows-release-candidate-fingerprint.cjs");
 const provenance = require("../vendor/glob-hardening-provenance.json");
 
 test("build-tool pins retain exact archives, enforce the resolver and leave runtime support unchanged", () => {
@@ -160,7 +161,7 @@ test("node-gyp can extract filtered headers from a file or a streamed response",
     fs.writeFileSync(path.join(root, "node.h"), "header");
     fs.writeFileSync(path.join(root, "README"), "ignored");
     const file = path.join(root, "headers.tgz");
-    require("tar").createSync({ cwd: root, file, gzip: true, prefix: "package" }, ["node.h", "README"]);
+    createCandidateArchive(require("tar"), { cwd: root, file, gzip: true, prefix: "package" }, ["node.h", "README"]);
     for (const mode of ["file", "stream"]) {
       const cwd = path.join(root, mode);
       fs.mkdirSync(cwd);

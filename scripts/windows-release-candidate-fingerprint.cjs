@@ -170,6 +170,27 @@ function verifyCandidateDirectory(root, audit) {
   return createCandidateBinding(audit);
 }
 
+// tar compares lstat with the handle it opens. Some Windows filesystems
+// omit path identifiers, so obtain them from a checked handle first. Keep
+// tar's own handle comparison and fail on any skipped input.
+function createCandidateArchive(tar, options, files) {
+  const archiveFs = Object.create(fs);
+  archiveFs.lstatSync = (file, statOptions) => {
+    const byPath = fs.lstatSync(file, statOptions);
+    if (!byPath.isFile() || (byPath.dev !== 0n && byPath.ino !== 0n)) return byPath;
+    const fd = fs.openSync(file, "r");
+    try {
+      const byHandle = fs.fstatSync(fd, statOptions);
+      assertStableFileIdentity(byPath, byHandle, file, true);
+      assertStableFileIdentity(byHandle, fs.lstatSync(file, statOptions), file, true);
+      return byHandle;
+    } finally {
+      fs.closeSync(fd);
+    }
+  };
+  tar.createSync({ ...options, fs: archiveFs, bigint: true, strict: true }, files);
+}
+
 function verifyBundleArchiveContent(archivePath, expectedFingerprint, rootDirectory) {
   const tar = require("tar");
   assertNonEmptyFile(archivePath, "retained Windows bundle archive");
@@ -628,7 +649,8 @@ function selfTest() {
     }
 
     const archive = path.join(tempRoot, "bundle.tar");
-    tar.createSync(
+    createCandidateArchive(
+      tar,
       { cwd: bundle, file: archive, portable: true, noMtime: true, prefix: "win-unpacked" },
       inspected.files.map((entry) => entry.relativePath)
     );
@@ -661,19 +683,22 @@ function selfTest() {
     };
     verifyBundleArchiveContent(archive, originalFingerprint, "win-unpacked");
     const wrongRootArchive = path.join(tempRoot, "wrong-root.tar");
-    tar.createSync(
+    createCandidateArchive(
+      tar,
       { cwd: bundle, file: wrongRootArchive, portable: true, noMtime: true, prefix: "other-root" },
       inspected.files.map((entry) => entry.relativePath)
     );
     assert.throws(() => verifyBundleArchiveContent(wrongRootArchive, originalFingerprint, "win-unpacked"));
     const duplicateArchive = path.join(tempRoot, "duplicate.tar");
-    tar.createSync(
+    createCandidateArchive(
+      tar,
       { cwd: bundle, file: duplicateArchive, portable: true, noMtime: true, prefix: "win-unpacked" },
       ["z.txt", "z.txt"]
     );
     assert.throws(() => verifyBundleArchiveContent(duplicateArchive, originalFingerprint, "win-unpacked"));
     const directoryArchive = path.join(tempRoot, "directory-entry.tar");
-    tar.createSync(
+    createCandidateArchive(
+      tar,
       { cwd: bundle, file: directoryArchive, portable: true, noMtime: true, prefix: "win-unpacked" },
       ["nested"]
     );
@@ -705,6 +730,7 @@ module.exports = {
   BUNDLE_CONTENT_ALGORITHM,
   CANDIDATE_BINDING_PREFIX,
   canonicalJson,
+  createCandidateArchive,
   createCandidateBinding,
   fingerprintCandidateDirectory,
   fingerprintFileInventory,

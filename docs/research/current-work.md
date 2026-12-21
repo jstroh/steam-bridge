@@ -28,6 +28,14 @@ fence and reuses its query. The Windows native suite passed 130 tests with
 for older build callers and moves the archive checks to tar 8. It leaves
 the published package interface and the dependency gate unchanged.
 
+[CI 50745772294](https://github.com/jstroh/steam-bridge/actions/runs/50745772294)
+at `330c6a8` passed npm and exposed two remaining checks. Cargo now locks
+`serde_json` at 1.0.157. The Windows archive test failed with an empty tar.
+Simulating unavailable path identifiers reproduces that failure. Archive
+creation now supplies a checked file handle's identifiers in that case and
+treats skipped inputs as errors. The regression retains all seven fixture
+files and rejects a different second handle.
+
 Verify CI on the combined source and qualify a signed candidate on affected
 hardware. Exercise the visible-window pressure test, repeated
 focus changes, overlay transitions, partial updates and both copy modes.

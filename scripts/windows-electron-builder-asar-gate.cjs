@@ -21,6 +21,7 @@ const {
   createNativeBindingManifest
 } = require("./native-binding-manifest.cjs");
 const {
+  createCandidateArchive,
   createCandidateBinding,
   inspectCandidateDirectory,
   verifyBundleArchiveContent
@@ -701,7 +702,8 @@ function createDeterministicBundleArchive(appDir, archivePath, inspection = insp
   const files = inspection.files.map((entry) => entry.relativePath);
   assert.ok(files.length > 0, "Packaged Windows bundle must contain files before archiving");
   fs.rmSync(archivePath, { force: true });
-  tar.createSync(
+  createCandidateArchive(
+    tar,
     {
       cwd: appDir,
       file: archivePath,
