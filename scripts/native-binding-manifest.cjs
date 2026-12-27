@@ -3,7 +3,7 @@ const crypto = require("node:crypto");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const ts = require("typescript");
+const ts = require("@typescript/typescript6");
 
 const HASH_DOMAIN = "steam-bridge-native-binding-methods-v1";
 const INTERFACE_NAME = "NativeBinding";

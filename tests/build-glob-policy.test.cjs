@@ -13,8 +13,8 @@ const provenance = require("../vendor/glob-hardening-provenance.json");
 test("build-tool pins retain exact archives, enforce the resolver and leave runtime support unchanged", () => {
   const root = require("../package.json");
   const lock = require("../package-lock.json");
-  assert.equal(root.packageManager, "npm@11.17.0");
-  assert.equal(root.engines.npm, ">=11.17.0 <12");
+  assert.equal(root.packageManager, "npm@11.21.3");
+  assert.equal(root.engines.npm, ">=11.21.3 <12");
   assert.equal(require("../packages/steam-bridge/package.json").engines.node, ">=18");
   let foundation;
   for (const pin of provenance.packages) {
@@ -35,22 +35,22 @@ test("build-tool pins retain exact archives, enforce the resolver and leave runt
   }
   for (const file of ["ci.yml", "release.yml"]) {
     const workflow = fs.readFileSync(path.join(__dirname, "../.github/workflows", file), "utf8");
-    assert.equal((workflow.match(/npm install --global npm@11\.17\.0 --ignore-scripts/g) || []).length, file === "ci.yml" ? 3 : 2);
+    assert.equal((workflow.match(/npm install --global npm@11\.21\.3 --ignore-scripts/g) || []).length, file === "ci.yml" ? 3 : 2);
     assert.equal((workflow.match(/npm run check:build-npm/g) || []).length, file === "ci.yml" ? 3 : 2);
   }
   const publish = fs.readFileSync(path.join(__dirname, "../.github/workflows/publish.yml"), "utf8");
-  assert.ok(publish.indexOf("Verify exact tooling and candidate epochs") < publish.indexOf("npm install --global npm@11.17.0 --ignore-scripts"));
+  assert.ok(publish.indexOf("Verify exact tooling and candidate epochs") < publish.indexOf("npm install --global npm@11.21.3 --ignore-scripts"));
   assert.ok(publish.indexOf("npm run check:build-npm") < publish.indexOf("npm ci --ignore-scripts"));
   const rootTemp = fs.mkdtempSync(path.join(os.tmpdir(), "bridge-build-npm-"));
   try {
     const cli = path.join(rootTemp, "version.cjs");
-    for (const version of ["10.9.9", "11.17.0", "12.2.1"]) {
+    for (const version of ["10.9.9", "11.17.0", "11.21.3", "12.2.3"]) {
       fs.writeFileSync(cli, `process.stdout.write(${JSON.stringify(version)});`);
       const result = spawnSync(process.execPath, [path.join(__dirname, "../scripts/assert-build-npm.cjs")], {
         encoding: "utf8", env: { ...process.env, npm_execpath: cli }, timeout: 10000
       });
-      assert.equal(result.status === 0, version === "11.17.0");
-      if (version !== "11.17.0") assert.match(result.stderr, /Build npm 11\.17\.0 is required/);
+      assert.equal(result.status === 0, version === "11.21.3");
+      if (version !== "11.21.3") assert.match(result.stderr, /Build npm 11\.21\.3 is required/);
     }
   } finally {
     fs.rmSync(rootTemp, { recursive: true });
@@ -63,8 +63,7 @@ const asar3Require = Module.createRequire(builderRequire.resolve("@electron/asar
 const universalRequire = Module.createRequire(builderRequire.resolve("@electron/universal"));
 const filelistRequire = Module.createRequire(require.resolve("filelist"));
 const requirements = [
-  [asar4Require, "glob", "glob13", "13.0.6-steam-bridge.1"],
-  [asar4Require, "minimatch", "minimatch10", "10.2.6-steam-bridge.1"],
+  [require, "steam-bridge-build-glob13", "glob13", "13.0.6-steam-bridge.1"],
   [builderRequire, "minimatch", "minimatch10", "10.2.6-steam-bridge.1"],
   [universalRequire, "minimatch", "minimatch9", "9.0.9-steam-bridge.1"],
   [asar3Require, "minimatch", "minimatch3", "3.1.5-steam-bridge.1"],
@@ -72,7 +71,15 @@ const requirements = [
   [filelistRequire, "minimatch", "minimatch5", "5.1.9-steam-bridge.1"]
 ];
 
-test("actual build callers load the reviewed matching-major derivatives", () => {
+test("ASAR 4 uses the current upstream glob and minimatch packages", () => {
+  for (const [name, version] of [["glob", "14.0.9"], ["minimatch", "11.0.28"]]) {
+    const metadata = asar4Require(`${name}/package.json`);
+    assert.equal(metadata.name, name);
+    assert.equal(metadata.version, version);
+  }
+});
+
+test("installed build derivatives match their reviewed source and major versions", () => {
   for (const [caller, dependency, directory, version] of requirements) {
     const metadata = caller(`${dependency}/package.json`);
     assert.equal(metadata.name, `steam-bridge-build-${directory}`);
@@ -96,12 +103,12 @@ test("build adapters match their source, immutable archives and installed caller
   const lock = require("../package-lock.json");
   const tar = require("tar");
   assert.equal(builderRequire.resolve("tar"), require.resolve("tar"));
-  assert.equal(require("tar/package.json").version, "8.1.12");
+  assert.equal(require("tar/package.json").version, "8.2.2");
   const installerAsar = Module.createRequire(installerRequire.resolve("@electron/asar"));
   const rimraf = Module.createRequire(tempRequire.resolve("rimraf"));
   for (const [directory, dep, version, callers] of [
     ["glob-compat", "glob", "14.0.9", [asar3Require, installerAsar, rimraf]],
-    ["gyp-tar", "tar", "8.1.12", [gypRequire]]
+    ["gyp-tar", "tar", "8.2.2", [gypRequire]]
   ]) {
     const name = `steam-bridge-build-${directory}`;
     const filename = `${name}-1.0.0.tgz`;
@@ -272,7 +279,7 @@ for (const [label, caller] of [["3", asar3Require], ["5", filelistRequire]]) {
   });
 }
 
-for (const [label, caller] of [["9", universalRequire], ["10", asar4Require]]) {
+for (const [label, caller] of [["9", universalRequire], ["10", builderRequire]]) {
   test(`minimatch${label} limits optimizer amplification and quadratic deduplication`, async () => {
     const api = caller("minimatch");
     const before = control(caller, true);
@@ -298,7 +305,8 @@ test("glob stops new filesystem traversal after cancellation while retaining nor
   const script = `
     const fs = require('node:fs'), os = require('node:os'), path = require('node:path'), Module = require('node:module');
     const req = Module.createRequire(require.resolve('@electron/asar'));
-    const entry = req.resolve('glob');
+    const dependency = process.argv[1] === 'installed' ? 'glob' : 'steam-bridge-build-glob13';
+    const entry = req.resolve(dependency);
     const walker = path.join(path.dirname(entry), 'walker.js');
     if (process.argv[1] === 'control') {
       const loader = Module._extensions['.js'];
@@ -324,10 +332,10 @@ test("glob stops new filesystem traversal after cancellation while retaining nor
       });
     }};
     (async () => {
-      try { await req('glob').glob('**/*', {cwd: root, fs: io, signal: signal.signal}); } catch (e) { if (e.message !== 'bounded-test-cancel') throw e; }
+      try { await req(dependency).glob('**/*', {cwd: root, fs: io, signal: signal.signal}); } catch (e) { if (e.message !== 'bounded-test-cancel') throw e; }
       while (pending) await new Promise(resolve => setImmediate(resolve));
-      const sync = req('glob').globSync('**/*', {cwd: root});
-      const asyncRows = await req('glob').glob('**/*', {cwd: root});
+      const sync = req(dependency).globSync('**/*', {cwd: root});
+      const asyncRows = await req(dependency).glob('**/*', {cwd: root});
       if (JSON.stringify(sync.sort()) !== JSON.stringify(asyncRows.sort())) throw new Error('API mismatch');
       fs.rmSync(root, {recursive: true});
       console.log(JSON.stringify({after, normal: sync.length}));
@@ -344,26 +352,33 @@ test("glob stops new filesystem traversal after cancellation while retaining nor
   assert.ok(before.after > 0, JSON.stringify(before));
   assert.equal(after.after, 0);
   assert.equal(after.normal, before.normal);
+  const installed = run("installed");
+  assert.equal(installed.after, 0);
+  assert.equal(installed.normal, before.normal);
 });
 
 test("all four aborted glob walk entry points complete once without processing", async () => {
-  const entry = asar4Require.resolve("glob");
-  const { GlobUtil } = require(path.join(path.dirname(entry), "walker.js"));
-  for (const name of ["walkCB", "walkCB2", "walkCBSync", "walkCB2Sync"]) {
-    const controller = new AbortController();
-    const host = new GlobUtil([], {}, { signal: controller.signal });
-    controller.abort();
-    let completions = 0;
-    let processed = 0;
-    const processor = { processPatterns() { processed++; throw new Error("processed after abort"); } };
-    host.walkCB2 = host.walkCB2Sync = () => { processed++; };
-    const args = name.includes("CB2") ? [{}, [], processor, () => completions++] : [{}, [], () => completions++];
-    GlobUtil.prototype[name].apply(host, args);
-    assert.equal(completions, 1, name);
-    assert.equal(processed, 0, name);
+  for (const [caller, dependency] of [[require, "steam-bridge-build-glob13"], [asar4Require, "glob"]]) {
+    const entry = caller.resolve(dependency);
+    const { GlobUtil } = require(path.join(path.dirname(entry), "walker.js"));
+    for (const name of ["walkCB", "walkCB2", "walkCBSync", "walkCB2Sync"]) {
+      const controller = new AbortController();
+      const host = new GlobUtil([], {}, { signal: controller.signal });
+      controller.abort();
+      let completions = 0;
+      let processed = 0;
+      const processor = { processPatterns() { processed++; throw new Error("processed after abort"); } };
+      host.walkCB2 = host.walkCB2Sync = () => { processed++; };
+      const args = name.includes("CB2") ? [{}, [], processor, () => completions++] : [{}, [], () => completions++];
+      GlobUtil.prototype[name].apply(host, args);
+      assert.equal(completions, 1, name);
+      assert.equal(processed, 0, name);
+    }
+    const metadata = caller(`${dependency}/package.json`);
+    const root = path.dirname(caller.resolve(`${dependency}/package.json`));
+    const esm = await import(pathToFileURL(path.join(root, metadata.exports["."].import.default)).href);
+    assert.deepEqual(esm.globSync("missing-*", { cwd: __dirname }), []);
   }
-  const esm = await import(pathToFileURL(path.join(path.dirname(asar4Require.resolve("glob/package.json")), "lib/esm/index.js")).href);
-  assert.deepEqual(esm.globSync("missing-*", { cwd: __dirname }), []);
 });
 
 test("real ASAR3/4 packaging callers retain native-file unpacking contracts", async () => {

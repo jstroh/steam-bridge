@@ -40,7 +40,7 @@ Start from a clean, synchronized `main` checkout. Confirm that the package
 version in `packages/steam-bridge/package.json` is the intended version and that
 the corresponding `v<version>` tag does not already exist.
 
-Use the repository's pinned npm11.17.0 with Node22.13 or newer. CI bootstraps
+Use the repository's pinned npm 11.21.3 with Node 22.13 or newer. CI bootstraps
 that exact build-tool version before installation/audit; npm10 can select
 incompatible replacement majors. Runtime Node18 support is separate and
 unchanged. Run the normal repository gates:

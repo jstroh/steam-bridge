@@ -3,7 +3,7 @@
 These are explicitly named, private local derivatives, not upstream releases
 and not dependencies of the published Steam Bridge runtime. Their original
 Blue Oak/ISC licenses and authorship remain in each source directory and
-archive. Builder, ASAR and downloader versions remain unchanged. The two
+archive. The two
 build adapters described below preserve their callers' existing interfaces.
 
 [The provenance inventory](glob-hardening-provenance.json) pins all five
@@ -54,7 +54,10 @@ ASAR 3 in both builder and Windows installer promisifies `glob.glob`. The
 copy of rimraf used by temp also calls glob directly, checks for magic and
 uses synchronous results. [glob-compat](glob-compat/index.cjs) implements
 those calls on glob 14. It keeps sorted matches by default and treats native
-Windows separators as paths. ASAR 4 retains the separate glob 13 derivative.
+Windows separators as paths. ASAR 4.3.4 now loads upstream glob 14 and
+minimatch 11. Cancellation and packaging checks cover the installed versions.
+The glob 13 derivative stays pinned for the archived source and control tests.
+Builder still uses the minimatch 10 derivative.
 
 The release tools use tar 8's explicit synchronous methods and read entry
 bodies during enumeration. Builder uses asynchronous file creation and

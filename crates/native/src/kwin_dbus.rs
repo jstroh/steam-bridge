@@ -285,15 +285,7 @@ pub fn start(token: String, handler: JsCallback<'_, serde_json::Value>) -> Resul
                     token,
                     handler: threadsafe_handler,
                 };
-                let builder = match zbus::connection::Builder::session()
-                    .and_then(|builder| builder.serve_at(OBJECT_PATH, interface))
-                {
-                    Ok(builder) => builder,
-                    Err(error) => {
-                        let _ = ready_tx.send(Err(error.to_string()));
-                        return;
-                    }
-                };
+                let builder = zbus::connection::Builder::session().serve_at(OBJECT_PATH, interface);
                 let connection = match await_startup_or_stop(&mut stop_rx, builder.build()).await {
                     Some(Ok(connection)) => connection,
                     Some(Err(error)) => {

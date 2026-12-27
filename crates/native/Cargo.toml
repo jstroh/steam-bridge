@@ -19,7 +19,6 @@ steamworks-sys = "0.13.0"
 tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-cocoa = "0.27"
 objc = "0.2"
 
 [target.'cfg(target_os = "linux")'.dependencies]
@@ -27,10 +26,10 @@ gl = "0.14"
 libc = "0.2"
 libloading = "0.9"
 x11-dl = "2.21"
-zbus = { version = "5.18", default-features = false, features = ["tokio"] }
+zbus = { version = "6.9", default-features = false, features = ["tokio", "service"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
-windows = { version = "0.62", features = [
+windows = { version = "0.101", features = [
   "Win32_Graphics_Direct3D",
   "Win32_Graphics_Direct3D_Fxc",
   "Win32_Graphics_Direct3D11",
@@ -42,7 +41,7 @@ windows = { version = "0.62", features = [
   "Win32_System_ProcessStatus",
   "Win32_System_Threading"
 ] }
-windows-sys = { version = "0.61", features = [
+windows-sys = { version = "0.101", features = [
   "Win32_Foundation",
   "Win32_Graphics_Dwm",
   "Win32_Graphics_Gdi",
@@ -59,7 +58,7 @@ windows-sys = { version = "0.61", features = [
 [build-dependencies]
 cc = "1.0"
 napi-build = "2"
-serde_json = "1"
 
 [target.'cfg(target_os = "windows")'.build-dependencies]
+serde_json = "1"
 winresource = { version = "0.1.31", default-features = false }

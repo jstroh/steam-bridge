@@ -91,7 +91,7 @@ jobs:
           node scripts/verify-publish-epochs.cjs > publish-epoch-proof.json
       - name: Install release tooling
         run: |
-          npm install --global npm@11.17.0 --ignore-scripts
+          npm install --global npm@11.21.3 --ignore-scripts
           npm run check:build-npm
           npm ci --ignore-scripts
       - name: Download exact audited candidate

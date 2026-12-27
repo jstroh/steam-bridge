@@ -18,7 +18,9 @@ Read [AGENTS.md](AGENTS.md) for repository boundaries and
 or live experiments. Never commit SDK files, private runtime inputs, or raw
 player evidence.
 
-Use Node.js 22.13 or newer and the pinned npm11.17.0 for repository development.
+Use Node.js 22.13 or newer and the pinned npm 11.21.3 for repository development.
+TypeScript 7 builds the package. The native binding manifest reads syntax and
+parse diagnostics through the TypeScript 6 compatibility API.
 Run `npm run check:build-npm` before installation/build checks. npm10's resolver
 can select incompatible majors for the reviewed build-only replacements; a
 clean audit alone does not prove correct selection. CI installs and verifies

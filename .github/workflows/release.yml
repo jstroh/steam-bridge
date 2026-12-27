@@ -40,7 +40,7 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y patchelf
       - run: node scripts/assert-supported-targets.cjs
       - name: Use tested build npm
-        run: npm install --global npm@11.17.0 --ignore-scripts
+        run: npm install --global npm@11.21.3 --ignore-scripts
       - run: npm run check:build-npm
       - run: npm ci
       - name: Run full test gate
@@ -290,7 +290,7 @@ jobs:
           pattern: steam-bridge-*
           path: release-artifacts
       - name: Use tested build npm
-        run: npm install --global npm@11.17.0 --ignore-scripts
+        run: npm install --global npm@11.21.3 --ignore-scripts
       - run: npm run check:build-npm
       - run: npm ci
       - run: npm run check:electron
