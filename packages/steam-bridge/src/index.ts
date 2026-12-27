@@ -7888,6 +7888,9 @@ export class SteamInputSession<TDefinition extends SteamInputDefinition = SteamI
   private pollAnalogHandles: bigint[] = [];
   private previousControllers = new Map<bigint, SteamInputControllerFrame<TDefinition>>();
   private knownControllerHandles = new Set<bigint>();
+  private disconnectedControllerHandles = new Set<bigint>();
+  private mergedDeviceRemoved = false;
+  private continuousMergedHolds: Map<bigint, Set<string>> | null = null;
   private primaryControllerHandle: bigint | null = null;
   private lastFrameValue: SteamInputFrame<TDefinition> = {
     sequence: 0n,
@@ -7988,7 +7991,15 @@ export class SteamInputSession<TDefinition extends SteamInputDefinition = SteamI
     );
     const capturedAtNs = process.hrtime.bigint();
     const rawControllers = snapshot.controllers ?? [];
-    const nextControllers = rawControllers.map((controller) => this.normalizeControllerFrame(controller));
+    const sampledControllers = rawControllers.map((controller) => this.normalizeControllerFrame(controller));
+    const nextControllers = this.disconnectedControllerHandles.size === 0
+      ? sampledControllers
+      : sampledControllers.filter((controller) => !this.disconnectedControllerHandles.has(controller.handle));
+    for (const handle of this.disconnectedControllerHandles) {
+      if (!sampledControllers.some((controller) => controller.handle === handle)) {
+        this.disconnectedControllerHandles.delete(handle);
+      }
+    }
     const nextControllerMap = new Map(nextControllers.map((controller) => [controller.handle, controller]));
 
     for (const controller of nextControllers) {
@@ -8008,7 +8019,7 @@ export class SteamInputSession<TDefinition extends SteamInputDefinition = SteamI
       }
     }
     for (const handle of [...this.knownControllerHandles]) {
-      if (!nextControllerMap.has(handle)) {
+      if (!nextControllerMap.has(handle) && this.previousControllers.has(handle)) {
         const previous = this.previousControllers.get(handle) ?? null;
         this.knownControllerHandles.delete(handle);
         this.selectedActionSets.delete(handle);
@@ -8033,8 +8044,15 @@ export class SteamInputSession<TDefinition extends SteamInputDefinition = SteamI
       this.primaryControllerHandle == null
         ? null
         : nextControllerMap.get(this.primaryControllerHandle) ?? null;
-    const merged = snapshot.merged
-      ? mergeSteamInputControllerMetadata(this.normalizeControllerFrame(snapshot.merged), physicalPrimary)
+    const mergedDevicesChanged = this.mergedDeviceRemoved ||
+      this.previousControllers.size !== nextControllerMap.size + 1 ||
+      nextControllers.some(({ handle }) => !this.previousControllers.has(handle));
+    const staleSamples = nextControllers.length !== sampledControllers.length;
+    const merged = snapshot.merged && physicalPrimary && !staleSamples
+      ? mergeSteamInputControllerMetadata(
+          this.normalizeControllerFrame(snapshot.merged, nextControllers, mergedDevicesChanged),
+          physicalPrimary
+        )
       : null;
     const publicControllers = this.controllerMode === "merged" ? [] : nextControllers;
     const primary =
@@ -8049,7 +8067,11 @@ export class SteamInputSession<TDefinition extends SteamInputDefinition = SteamI
       mergedController: merged,
       primaryController: primary
     };
+    this.continuousMergedHolds = staleSamples && this.controllerMode !== "individual"
+      ? this.retainMergedHolds(nextControllers)
+      : null;
     this.previousControllers = nextControllerMap;
+    this.mergedDeviceRemoved = false;
     if (merged) this.previousControllers.set(merged.handle, merged);
     this.lastFrameValue = cloneSteamInputFrame(frame);
     return cloneSteamInputFrame(frame);
@@ -8318,6 +8340,9 @@ export class SteamInputSession<TDefinition extends SteamInputDefinition = SteamI
     this.pendingActionLayerActivations.clear();
     this.previousControllers.clear();
     this.knownControllerHandles.clear();
+    this.disconnectedControllerHandles.clear();
+    this.mergedDeviceRemoved = false;
+    this.continuousMergedHolds = null;
     if (activeSteamInputSession === (this as unknown as SteamInputSession<SteamInputDefinition>)) {
       activeSteamInputSession = undefined;
     }
@@ -8327,8 +8352,33 @@ export class SteamInputSession<TDefinition extends SteamInputDefinition = SteamI
     }
   }
 
+  private retainMergedHolds(
+    devices: readonly SteamInputControllerFrame<TDefinition>[]
+  ): Map<bigint, Set<string>> {
+    const held = new Map<bigint, Set<string>>();
+    const merged = this.previousControllers.get(STEAM_INPUT_HANDLE_ALL_CONTROLLERS);
+    for (const device of devices) {
+      const previous = this.previousControllers.get(device.handle);
+      if (!previous) continue;
+      const keys = new Set<string>();
+      for (const [key] of this.digitalEntries) {
+        const state = device.digital[key];
+        const last = previous.digital[key];
+        if (!state?.isDown || !last?.isDown || last.handle !== state.handle) continue;
+        const visible = this.continuousMergedHolds
+          ? this.continuousMergedHolds.get(device.handle)?.has(key)
+          : merged?.digital[key]?.isDown;
+        if (visible) keys.add(key);
+      }
+      if (keys.size) held.set(device.handle, keys);
+    }
+    return held;
+  }
+
   private normalizeControllerFrame(
-    source: NativeInputPollControllerSnapshot
+    source: NativeInputPollControllerSnapshot,
+    devices?: readonly SteamInputControllerFrame<TDefinition>[],
+    devicesChanged = false
   ): SteamInputControllerFrame<TDefinition> {
     const handle = requiredBigIntLike(source.handle, "Steam Input controller handle");
     const previous = this.previousControllers.get(handle);
@@ -8353,14 +8403,28 @@ export class SteamInputSession<TDefinition extends SteamInputDefinition = SteamI
       const hasPreviousSample = previousState?.handle != null && previousState.handle === actionHandle;
       const wasDown = hasPreviousSample ? previousState.isDown : false;
       const isDown = Boolean(raw?.active && raw.state);
+      let pressed = hasPreviousSample && previousState.active && isDown && !wasDown;
+      if (devices && isDown && !wasDown) {
+        if (this.continuousMergedHolds) {
+          pressed = devices.some((pad) => pad.digital[key]?.pressedThisFrame) &&
+            !devices.some((pad) => this.previousControllers.get(pad.handle)?.digital[key]?.isDown);
+        } else if (pressed && (devicesChanged || devices.some((pad) =>
+          pad.digital[key]?.isDown && !this.previousControllers.get(pad.handle)?.digital[key]?.active
+        ))) {
+          pressed = devices.some((pad) => pad.digital[key]?.pressedThisFrame);
+        }
+      }
       digital[key] = {
         action: key,
         actionName,
         handle: actionHandle,
         active: Boolean(raw?.active),
         isDown,
-        pressedThisFrame: hasPreviousSample && isDown && !wasDown,
-        releasedThisFrame: hasPreviousSample && wasDown && !isDown
+        pressedThisFrame: pressed,
+        releasedThisFrame: !isDown && (devices && this.continuousMergedHolds
+          ? devices.some((pad) => pad.digital[key]?.releasedThisFrame &&
+              this.continuousMergedHolds?.get(pad.handle)?.has(key))
+          : wasDown && (!devicesChanged || Boolean(devices?.some((pad) => pad.digital[key]?.releasedThisFrame))))
       };
     }
     const analog: Record<string, SteamInputAnalogFrameState> = {};
@@ -8579,6 +8643,7 @@ export class SteamInputSession<TDefinition extends SteamInputDefinition = SteamI
     this.resolveHandles();
     this.applySelectedActionSets();
     const handle = event.connectedDeviceHandle;
+    this.disconnectedControllerHandles.delete(handle);
     if (!this.knownControllerHandles.has(handle)) {
       this.knownControllerHandles.add(handle);
       this.emit("controller-connected", { handle, controller: null, nativeEvent: event });
@@ -8587,6 +8652,8 @@ export class SteamInputSession<TDefinition extends SteamInputDefinition = SteamI
 
   private handleDeviceDisconnected(event: SteamInputDeviceDisconnectedEvent): void {
     const handle = event.disconnectedDeviceHandle;
+    this.disconnectedControllerHandles.add(handle);
+    this.continuousMergedHolds?.delete(handle);
     this.selectedActionSets.delete(handle);
     this.pendingActionLayerActivations.delete(handle);
     if (this.knownControllerHandles.delete(handle)) {
@@ -8600,7 +8667,7 @@ export class SteamInputSession<TDefinition extends SteamInputDefinition = SteamI
         nativeEvent: event
       });
     }
-    this.previousControllers.delete(handle);
+    if (this.previousControllers.delete(handle)) this.mergedDeviceRemoved = true;
     if (this.primaryControllerHandle === handle) {
       const nextPrimary = [...this.previousControllers.values()].find(
         (controller) => controller.handle !== STEAM_INPUT_HANDLE_ALL_CONTROLLERS

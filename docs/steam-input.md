@@ -137,8 +137,12 @@ Do not add a main-process polling timer alongside this path. In particular,
 | `releasedThisFrame` | Sampled down-to-up transition |
 
 The first sample does not invent a press/release. That also applies on
-reconnect or when an unresolved handle first becomes available. A tap occurring
-entirely between polls cannot be reconstructed.
+reconnect and when a digital action becomes active again. Release a held
+button and press it again to start a new action. If the set of connected
+devices changes or an action becomes active already held, a merged press
+also needs a matching transition from a continuously sampled controller.
+The combined held state still comes from Valve. A tap occurring entirely
+between polls cannot be reconstructed.
 
 For analog actions, use `active`, `x`, `y`, and `mode` according to the
 declared action. The primary-controller threshold is **only a device-selection
@@ -162,6 +166,20 @@ instead of using one shared primary. `inputType` is the friendly device name;
 On disconnect, the `controller-disconnected` event's `releasedController`
 contains neutral values and release edges for held actions. Clear gameplay
 intent on disconnect/focus loss rather than keeping the last nonzero movement.
+
+Native device notifications can arrive before the polling list changes.
+A newly announced controller stays connected while waiting for its first
+sample. After a disconnect, the session ignores stale samples for that handle
+until it disappears from a poll or Steam announces a new connection. During
+that overlap, `mergedController` is `null` because the combined state may
+still include the disconnected device. Other physical controllers remain
+available in `individual` and `both` modes. When combined input returns,
+a surviving controller can supply a new press if the previous physical
+samples were up. A button held across that interruption stays held.
+If its release coincides with the first clean poll, the combined frame
+reports that release once. This requires the same device to have held
+the button continuously since the last visible combined frame. A press
+or release that occurred entirely during the gap is never replayed.
 
 ## Change action sets on game-state transitions
 

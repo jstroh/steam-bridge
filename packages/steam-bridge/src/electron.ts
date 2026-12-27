@@ -433,6 +433,8 @@ export function createElectronNativeInputForwarder(
   const heldAuxiliaryMouseButtons = new Set<3 | 4>();
   const lastMousePosition = { x: 0, y: 0 };
   let active = false;
+  let releaseGeneration = 0;
+  let captureGeneration = 0;
   let pendingHighSurrogate: number | undefined;
   let forwardedEventCount = 0;
   let rejectedEventCount = 0;
@@ -448,8 +450,14 @@ export function createElectronNativeInputForwarder(
     return true;
   };
   const releaseMouse = (): void => {
+    captureGeneration++;
+    if (!heldMouseButtons.size && !heldAuxiliaryMouseButtons.size) return;
+    const buttons = Array.from(heldMouseButtons);
+    const auxiliaryButtons = Array.from(heldAuxiliaryMouseButtons);
+    heldMouseButtons.clear();
+    heldAuxiliaryMouseButtons.clear();
     if (usable()) {
-      for (const button of heldMouseButtons) {
+      for (const button of buttons) {
         send({
           type: "mouseUp",
           button,
@@ -459,9 +467,8 @@ export function createElectronNativeInputForwarder(
         });
       }
     }
-    heldMouseButtons.clear();
     if (usable() && webContents.send) {
-      for (const button of heldAuxiliaryMouseButtons) {
+      for (const button of auxiliaryButtons) {
         webContents.send(ELECTRON_NATIVE_INPUT_CHANNEL, {
           version: 1,
           type: "pointer-up",
@@ -473,9 +480,9 @@ export function createElectronNativeInputForwarder(
         forwardedEventCount += 1;
       }
     }
-    heldAuxiliaryMouseButtons.clear();
   };
   const release = (): void => {
+    releaseGeneration++;
     releaseMouse();
     pendingHighSurrogate = undefined;
     const keysToRelease = Array.from(heldKeys.keys());
@@ -498,13 +505,27 @@ export function createElectronNativeInputForwarder(
     active = next === true;
     if (!active) release();
   };
+  const current = (generation: number, capture?: number): boolean => {
+    if (!usable() && active) setActive(false);
+    return active && generation === releaseGeneration && (capture === undefined || capture === captureGeneration);
+  };
+  const activate = (generation: number, capture?: number): void => {
+    if (active) return;
+    active = true;
+    options.onFocusChanged?.(true);
+    if (current(generation, capture)) webContents.focus();
+  };
+  const rejected = (): false => {
+    rejectedEventCount++;
+    return false;
+  };
   const forward = (event: NativeOverlayInputEvent): boolean => {
     if (!event || typeof event !== "object" || typeof event.kind !== "string") {
       rejectedEventCount += 1;
       return false;
     }
     if (event.kind === "close") {
-      release();
+      setActive(false);
       options.onClose?.();
       return true;
     }
@@ -534,11 +555,7 @@ export function createElectronNativeInputForwarder(
       return true;
     }
     if (event.kind === "focus") {
-      if (!active) {
-        active = true;
-        options.onFocusChanged?.(true);
-        if (usable()) webContents.focus();
-      }
+      activate(releaseGeneration);
       return true;
     }
 
@@ -556,12 +573,14 @@ export function createElectronNativeInputForwarder(
     }
     if (updateElectronNativeModifiers(modifiers, event)) modifierSnapshot = Array.from(modifiers);
     const eventModifiers = modifierSnapshot;
-    if (!active) {
-      active = true;
-      options.onFocusChanged?.(true);
-      if (usable()) webContents.focus();
+    const generation = releaseGeneration;
+    const capture = pointerEvent ? captureGeneration : undefined;
+    activate(generation, capture);
+    if (!current(generation, capture)) return rejected();
+    if (options.onBeforeDispatch) {
+      if (options.onBeforeDispatch(event, eventModifiers) === true) return true;
+      if (!current(generation, capture)) return rejected();
     }
-    if (options.onBeforeDispatch?.(event, eventModifiers) === true) return true;
 
     if (event.kind === "char") {
       if (!Number.isSafeInteger(event.wparam) || event.wparam < 0 || event.wparam > 0x10ffff) {
@@ -604,6 +623,7 @@ export function createElectronNativeInputForwarder(
     }
 
     const size = options.getContentSize();
+    if (!current(generation, capture)) return rejected();
     const contentWidth = "width" in size ? size.width : size[0];
     const contentHeight = "height" in size ? size.height : size[1];
     if (
@@ -635,7 +655,10 @@ export function createElectronNativeInputForwarder(
     if (event.kind === "mouseMove") {
       lastMousePosition.x = x;
       lastMousePosition.y = y;
-      options.onPointerMove?.(event);
+      if (options.onPointerMove) {
+        options.onPointerMove(event);
+        if (!current(generation, capture)) return rejected();
+      }
       return send({ type: "mouseMove", x, y, modifiers: eventModifiers });
     }
     if (event.kind === "mouseWheel") {

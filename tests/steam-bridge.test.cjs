@@ -20466,6 +20466,11 @@ test("electron steam overlay direct wait fails known unavailable status before a
 
 test("electron steam overlay direct wait waits for overlay readiness before activating", async (t) => {
   setProcessPlatformForTest(t, "linux");
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000 });
+  const advance = async (ms) => {
+    t.mock.timers.tick(ms);
+    await new Promise((resolve) => setImmediate(resolve));
+  };
   const hostHandle = Buffer.from([4, 8, 15, 24]);
   let hostOpen = false;
   let steamRunning = true;
@@ -20539,6 +20544,7 @@ test("electron steam overlay direct wait waits for overlay readiness before acti
     pollIntervalMs: 50,
     activationWarmupMs: 240
   });
+  t.after(() => overlay.close());
 
   const status = overlay.getWebOpenStatus("https://store.steampowered.com/app/480/", { modal: true });
   assert.equal(status.canOpen, false);
@@ -20554,6 +20560,7 @@ test("electron steam overlay direct wait waits for overlay readiness before acti
     { showTimeoutMs: 500, closeTimeoutMs: 500 }
   );
   assert.notEqual(directOpen, null);
+  t.after(() => directOpen.catch(() => {}));
 
   const reservedStatus = overlay.getWebOpenStatus(
     "https://store.steampowered.com/app/480/",
@@ -20599,7 +20606,7 @@ test("electron steam overlay direct wait waits for overlay readiness before acti
   assert.throws(() => overlay.prepareForCheckout(), /already opening/);
   assert.equal(checkoutOperationRan, false);
 
-  await new Promise((resolve) => setTimeout(resolve, 80));
+  await advance(80);
   assert.deepEqual(steamWebOverlayCalls(fake), []);
   const warmingSnapshot = overlay.snapshot();
   assert.equal(warmingSnapshot.mode, "passive");
@@ -20614,9 +20621,13 @@ test("electron steam overlay direct wait waits for overlay readiness before acti
   );
 
   overlayEnabled = true;
-  await new Promise((resolve) => setTimeout(resolve, 80));
+  await advance(159);
+  assert.equal(overlay.snapshot().electronOverlay.activationWarmupRemainingMs, 1);
   assert.deepEqual(steamWebOverlayCalls(fake), []);
-  await waitForNextSteamWebOverlayCall(fake, 0, ["https://store.steampowered.com/app/480/", true]);
+  await advance(50);
+  assert.deepEqual(steamWebOverlayCalls(fake), [
+    { method: "activateOverlayToWebPage", args: ["https://store.steampowered.com/app/480/", true] }
+  ]);
   fake.callbacks.get(steam.SteamCallback.GameOverlayActivated)({ active: true });
   fake.callbacks.get(steam.SteamCallback.GameOverlayActivated)({ active: false });
 
@@ -20653,6 +20664,7 @@ test("electron steam overlay direct wait waits for overlay readiness before acti
   assert.notEqual(unavailableBeforeOpen, null);
   await Promise.resolve();
   steamRunning = false;
+  await advance(50);
   assert.equal(await unavailableBeforeOpen, null);
   assert.equal(steamWebOverlayCalls(fake).length, callsBeforeRace);
   assert.equal(overlay.snapshot().mode, "passive");
@@ -20665,11 +20677,11 @@ test("electron steam overlay direct wait waits for overlay readiness before acti
   });
   await Promise.resolve();
   steamRunning = false;
-  await assert.rejects(throwingBeforeOpen, /Steam is not running/);
+  const rejection = assert.rejects(throwingBeforeOpen, /Steam is not running/);
+  await advance(50);
+  await rejection;
   assert.equal(steamWebOverlayCalls(fake).length, callsBeforeRace);
   assert.equal(overlay.snapshot().mode, "passive");
-
-  overlay.close();
 });
 
 test("electron steam overlay dynamic shortcut IfAvailable waits for overlay readiness before resolving", async (t) => {
@@ -26378,6 +26390,9 @@ test("a suspended Windows host with the overlay active keeps the timer cadence i
 });
 
 test("an older Windows addon without the suspended query keeps display-synchronized pumping", async (t) => {
+  let clock = 0;
+  t.mock.method(performance, "now", () => clock);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
   let hostPumps = 0;
   const { fake } = createPresentDiagnosticTestNative(t, "nonblocking-vsync", {
     isNativeOverlayHostFramePending: () => false,
@@ -26397,14 +26412,16 @@ test("an older Windows addon without the suspended query keeps display-synchroni
   await new Promise((resolve) => setImmediate(resolve));
   session.updateFrame({ data: Buffer.from([2, 0, 0, 0]), width: 1, height: 1 });
   await new Promise((resolve) => setImmediate(resolve));
+  clock = 20;
+  t.mock.timers.tick(20);
   const pumpsBefore = hostPumps;
-  const busyUntil = performance.now() + 100;
-  while (performance.now() < busyUntil) {
+  const turns = 32;
+  for (let turn = 0; turn < turns; turn += 1) {
     await new Promise((resolve) => setImmediate(resolve));
   }
   assert.equal(session.isOpen(), true);
   assert.equal(session.snapshot().lastError, undefined);
-  assert.ok(hostPumps - pumpsBefore > 30, `an older addon kept its previous scheduling (${hostPumps - pumpsBefore} pumps)`);
+  assert.equal(hostPumps - pumpsBefore, turns, "an older addon pumps once per immediate without a timer delay");
 });
 
 test("Windows present diagnostic busy retries yield even with an always-ready waitable and keep the newest frame", async (t) => {
@@ -32678,6 +32695,333 @@ test("SteamInputSession emits one final release snapshot when a held controller 
   session.update();
   assert.equal(disconnects.length, 1, "the release snapshot is emitted only on the disconnect transition");
   session.dispose();
+});
+
+for (const mode of ["individual", "merged", "both"]) {
+  test(`SteamInputSession suppresses stale ${mode} input after a native disconnect`, (t) => {
+    const fake = createFakeNative();
+    const poll = fake.inputPollSnapshot;
+    let visible = true;
+    fake.inputPollSnapshot = (...args) => {
+      const snapshot = poll(...args);
+      if (!visible) snapshot.controllers = [];
+      return snapshot;
+    };
+    const steam = loadSteamWithFakeNative(fake);
+    t.after(clearSteamBridgeCache);
+    const session = steam.input.createSession({
+      definition: steam.defineSteamInput({
+        actionSets: { gameplay: "gameplay" },
+        digital: { jump: "jump" },
+        analog: { move: "move" }
+      }),
+      controllers: mode
+    }).start();
+    t.after(() => session.dispose());
+    const connections = [];
+    const releases = [];
+    session.on("controller-connected", ({ handle }) => connections.push(handle));
+    session.on("controller-disconnected", ({ releasedController }) => releases.push(releasedController));
+
+    session.update();
+    fake.inputPollDigitalDown = true;
+    fake.inputPollAnalogX = 0.75;
+    assert.equal(session.update().primaryController.digital.jump.pressedThisFrame, true);
+    const disconnect = fake.callbacks.get(steam.SteamCallback.SteamInputDeviceDisconnected);
+    disconnect({ disconnected_device_handle: "123" });
+    assert.equal(releases.length, 1);
+    assert.equal(releases[0].digital.jump.releasedThisFrame, true);
+    assert.equal(releases[0].analog.move.x, 0);
+
+    for (const present of [true, true, false]) {
+      visible = present;
+      const frame = session.update();
+      assert.deepEqual(frame.controllers, []);
+      assert.equal(frame.primaryController, null);
+      assert.equal(frame.mergedController, null);
+      assert.equal(session.vibrate(0.5, 0.5), false);
+    }
+    assert.deepEqual(connections, [123n]);
+    assert.equal(releases.length, 1);
+
+    visible = true;
+    const reconnected = session.update();
+    assert.deepEqual(connections, [123n, 123n]);
+    assert.equal(reconnected.primaryController.digital.jump.pressedThisFrame, false);
+    fake.inputPollDigitalDown = false;
+    session.update();
+    fake.inputPollDigitalDown = true;
+    assert.equal(session.update().primaryController.digital.jump.pressedThisFrame, true);
+
+    disconnect({ disconnected_device_handle: "123" });
+    fake.callbacks.get(steam.SteamCallback.SteamInputDeviceConnected)({ connected_device_handle: "123" });
+    assert.equal(session.update().primaryController.digital.jump.isDown, true);
+    assert.deepEqual(connections, [123n, 123n, 123n]);
+    assert.equal(releases.length, 2);
+  });
+}
+
+for (const transition of ["reconnect", "replace", "join", "join with press", "leave", "leave held", "inactive", "unchanged"]) {
+  test(`SteamInputSession seeds merged buttons from the current devices after ${transition}`, (t) => {
+    const fake = createFakeNative();
+    const poll = fake.inputPollSnapshot;
+    let handles = transition.startsWith("leave") || transition === "unchanged" ? ["123", "456"] : ["123"];
+    let active = transition !== "inactive";
+    fake.inputPollSnapshot = (...args) => {
+      const snapshot = poll(...args);
+      const pad = snapshot.controllers[0];
+      pad.digital[0].active = active;
+      snapshot.controllers = handles.map((handle) => ({ ...pad, handle, gamepad_index: handle === "123" ? 0 : 1 }));
+      if (transition === "join" && handles.length > 1) {
+        snapshot.controllers[0].digital = pad.digital.map((state) => ({ ...state, state: false }));
+      }
+      if (transition === "leave held" && handles.length > 1) {
+        snapshot.controllers[1].digital = pad.digital.map((state) => ({ ...state, active: false }));
+      }
+      return snapshot;
+    };
+    const steam = loadSteamWithFakeNative(fake);
+    t.after(clearSteamBridgeCache);
+    const session = steam.input.createSession({
+      definition: steam.defineSteamInput({
+        actionSets: { gameplay: "gameplay" },
+        digital: { jump: "jump" },
+        analog: {}
+      }),
+      controllers: "both"
+    }).start();
+    t.after(() => session.dispose());
+    const before = session.update();
+    assert.equal(before.mergedController.digital.jump.active, active);
+    if (transition === "reconnect") {
+      fake.callbacks.get(steam.SteamCallback.SteamInputDeviceDisconnected)({ disconnected_device_handle: "123" });
+      fake.callbacks.get(steam.SteamCallback.SteamInputDeviceConnected)({ connected_device_handle: "123" });
+    }
+    if (transition === "replace") handles = ["456"];
+    if (transition.startsWith("join")) handles.push("456");
+    if (transition.startsWith("leave")) handles = ["456"];
+    if (transition === "unchanged") handles.reverse();
+    active = true;
+    fake.inputPollDigitalDown = true;
+    const first = session.update();
+    assert.equal(first.mergedController.digital.jump.isDown, true);
+    assert.equal(first.mergedController.digital.jump.pressedThisFrame,
+      ["unchanged", "join with press", "leave"].includes(transition));
+    for (const controller of first.controllers) {
+      const samePad = transition === "unchanged" || transition === "leave" ||
+        (transition === "join with press" && controller.handle === 123n);
+      assert.equal(controller.digital.jump.pressedThisFrame, samePad);
+    }
+    assert.equal(session.update().mergedController.digital.jump.pressedThisFrame, false);
+    fake.inputPollDigitalDown = false;
+    assert.equal(session.update().mergedController.digital.jump.releasedThisFrame, true);
+    fake.inputPollDigitalDown = true;
+    assert.equal(session.update().mergedController.digital.jump.pressedThisFrame, true);
+  });
+}
+
+for (const mode of ["merged", "both", "individual"]) {
+  for (const interrupted of ["continuous", "released early", "held only during overlap", "reconnected", "not reported"]) {
+    test(`SteamInputSession follows the last visible hold in ${mode} mode when ${interrupted}`, (t) => {
+      const fake = createFakeNative();
+      const poll = fake.inputPollSnapshot;
+      let stale = true;
+      let down = false;
+      let visible = true;
+      fake.inputPollSnapshot = (...args) => {
+        const snapshot = poll(...args);
+        const pad = snapshot.controllers[0];
+        const digital = (state) => pad.digital.map((button) => ({ ...button, active: true, state }));
+        const analog = (x) => pad.analog.map((stick) => ({ ...stick, active: true, x, y: 0 }));
+        snapshot.controllers = [{ ...pad, handle: "456", gamepad_index: 1,
+          digital: digital(down), analog: analog(down ? 0.7 : 0) }];
+        if (stale) snapshot.controllers.push({ ...pad, digital: digital(false), analog: analog(0) });
+        if (snapshot.merged) {
+          snapshot.merged.digital = digital(visible && down);
+          snapshot.merged.analog = analog(down ? 0.7 : 0);
+        }
+        return snapshot;
+      };
+      const steam = loadSteamWithFakeNative(fake);
+      t.after(clearSteamBridgeCache);
+      const session = steam.input.createSession({
+        definition: steam.defineSteamInput({
+          actionSets: { gameplay: "gameplay" },
+          digital: { jump: "jump" },
+          analog: { move: "move" }
+        }),
+        controllers: mode
+      }).start();
+      t.after(() => session.dispose());
+      session.update();
+      down = interrupted !== "held only during overlap";
+      visible = interrupted !== "not reported";
+      const shown = session.update();
+      if (mode !== "individual") {
+        assert.equal(shown.mergedController.digital.jump.pressedThisFrame, visible && down);
+      }
+      const disconnect = fake.callbacks.get(steam.SteamCallback.SteamInputDeviceDisconnected);
+      disconnect({ disconnected_device_handle: "123" });
+      down = interrupted !== "released early";
+      assert.equal(session.update().mergedController, null);
+      if (interrupted === "reconnected") {
+        disconnect({ disconnected_device_handle: "456" });
+        fake.callbacks.get(steam.SteamCallback.SteamInputDeviceConnected)({ connected_device_handle: "456" });
+      }
+      down = true;
+      assert.equal(session.update().mergedController, null);
+      stale = false;
+      down = false;
+      visible = true;
+      const resumed = session.update();
+      if (mode !== "merged") {
+        assert.equal(resumed.controllers[0].digital.jump.releasedThisFrame, true);
+        assert.equal(resumed.controllers[0].analog.move.x, 0);
+      }
+      if (mode !== "individual") {
+        assert.equal(resumed.mergedController.digital.jump.pressedThisFrame, false);
+        assert.equal(resumed.mergedController.digital.jump.releasedThisFrame, interrupted === "continuous");
+        assert.equal(resumed.mergedController.analog.move.x, 0);
+        assert.equal(session.update().mergedController.digital.jump.releasedThisFrame, false);
+        down = true;
+        assert.equal(session.update().mergedController.digital.jump.pressedThisFrame, true);
+      }
+    });
+  }
+}
+
+for (const mode of ["merged", "both"]) {
+  for (const change of ["reactivate", "simultaneous", "aggregate", "recover", "recover held", "recover release"]) {
+    test(`SteamInputSession checks per-button continuity in ${mode} mode on ${change}`, (t) => {
+      const fake = createFakeNative();
+      const poll = fake.inputPollSnapshot;
+      let first = true;
+      let active = change.startsWith("recover") || change === "aggregate";
+      let a = false;
+      let b = false;
+      let combined = false;
+      fake.inputPollSnapshot = (...args) => {
+        const snapshot = poll(...args);
+        const pad = snapshot.controllers[0];
+        const digital = (enabled, down) => pad.digital.map((state) => ({ ...state, active: enabled, state: down }));
+        snapshot.controllers = [{ ...pad, handle: "456", gamepad_index: 1, digital: digital(active, b) }];
+        if (first) snapshot.controllers.push({ ...pad, digital: digital(true, a) });
+        snapshot.merged.digital = digital(true, combined || a || b);
+        return snapshot;
+      };
+      const steam = loadSteamWithFakeNative(fake);
+      t.after(clearSteamBridgeCache);
+      const session = steam.input.createSession({
+        definition: steam.defineSteamInput({
+          actionSets: { gameplay: "gameplay" },
+          digital: { jump: "jump" },
+          analog: {}
+        }),
+        controllers: mode
+      }).start();
+      t.after(() => session.dispose());
+
+      assert.equal(session.update().mergedController.digital.jump.isDown, false);
+      if (change.startsWith("recover")) {
+        a = true;
+        assert.equal(session.update().mergedController.digital.jump.pressedThisFrame, true);
+        fake.callbacks.get(steam.SteamCallback.SteamInputDeviceDisconnected)({ disconnected_device_handle: "123" });
+        b = change !== "recover";
+        assert.equal(session.update().mergedController, null);
+        assert.equal(session.update().mergedController, null);
+        first = false;
+      }
+      a = change === "simultaneous";
+      active = true;
+      b = change !== "aggregate" && change !== "recover release";
+      combined = change === "aggregate";
+      const resumed = session.update();
+      assert.equal(resumed.mergedController.digital.jump.isDown, change !== "recover release");
+      assert.equal(resumed.mergedController.digital.jump.pressedThisFrame,
+        ["recover", "simultaneous", "aggregate"].includes(change));
+      assert.equal(resumed.mergedController.digital.jump.releasedThisFrame, false);
+      if (mode === "both") {
+        assert.equal(resumed.controllers[0].digital.jump.pressedThisFrame, change === "recover");
+      }
+      assert.equal(session.update().mergedController.digital.jump.pressedThisFrame, false);
+      a = b = combined = false;
+      assert.equal(session.update().mergedController.digital.jump.releasedThisFrame, change !== "recover release");
+      b = true;
+      assert.equal(session.update().mergedController.digital.jump.pressedThisFrame, true);
+    });
+  }
+}
+
+test("SteamInputSession waits for the first poll of a newly announced device", (t) => {
+  const fake = createFakeNative();
+  const poll = fake.inputPollSnapshot;
+  let visible = false;
+  fake.inputPollSnapshot = (...args) => {
+    const snapshot = poll(...args);
+    if (!visible) snapshot.controllers = [];
+    return snapshot;
+  };
+  const steam = loadSteamWithFakeNative(fake);
+  t.after(clearSteamBridgeCache);
+  const session = steam.input.createSession({
+    definition: steam.defineSteamInput({ actionSets: { gameplay: "gameplay" }, digital: {}, analog: {} })
+  }).start();
+  t.after(() => session.dispose());
+  const events = [];
+  session.on("controller-connected", ({ handle }) => events.push(["connect", handle]));
+  session.on("controller-disconnected", ({ handle }) => events.push(["disconnect", handle]));
+  const connect = fake.callbacks.get(steam.SteamCallback.SteamInputDeviceConnected);
+  connect({ connected_device_handle: "123" });
+  connect({ connected_device_handle: "123" });
+  assert.equal(session.update().primaryController, null);
+  assert.equal(session.update().primaryController, null);
+  assert.deepEqual(events, [["connect", 123n]]);
+  visible = true;
+  assert.equal(session.update().primaryController.handle, 123n);
+  visible = false;
+  session.update();
+  assert.deepEqual(events, [["connect", 123n], ["disconnect", 123n]]);
+});
+
+test("SteamInputSession keeps a second controller usable while Valve still lists the first", (t) => {
+  const fake = createFakeNative();
+  const poll = fake.inputPollSnapshot;
+  let firstPresent = true;
+  fake.inputPollSnapshot = (...args) => {
+    const snapshot = poll(...args);
+    const other = { ...snapshot.controllers[0], handle: "456", gamepad_index: 1 };
+    other.digital = other.digital.map((state) => ({ ...state, state: false }));
+    if (!firstPresent) {
+      snapshot.controllers = [];
+      snapshot.merged.digital = other.digital;
+    }
+    snapshot.controllers.push(other);
+    return snapshot;
+  };
+  const steam = loadSteamWithFakeNative(fake);
+  t.after(clearSteamBridgeCache);
+  const session = steam.input.createSession({
+    definition: steam.defineSteamInput({
+      actionSets: { gameplay: "gameplay" },
+      digital: { jump: "jump" },
+      analog: {}
+    }),
+    controllers: "both"
+  }).start();
+  t.after(() => session.dispose());
+  session.update();
+  fake.inputPollDigitalDown = true;
+  assert.equal(session.update().mergedController.digital.jump.pressedThisFrame, true);
+  fake.callbacks.get(steam.SteamCallback.SteamInputDeviceDisconnected)({ disconnected_device_handle: "123" });
+  const firstStale = session.update();
+  assert.deepEqual(firstStale.controllers.map(({ handle }) => handle), [456n]);
+  assert.equal(firstStale.primaryController.handle, 456n);
+  assert.equal(firstStale.primaryController.digital.jump.isDown, false);
+  assert.equal(firstStale.mergedController, null);
+  firstPresent = false;
+  const next = session.update();
+  assert.equal(next.mergedController.digital.jump.releasedThisFrame, false);
+  assert.equal(next.primaryController.handle, 456n);
 });
 
 test("defineSteamInput rejects ambiguous or over-limit definitions", (t) => {

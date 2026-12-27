@@ -3,8 +3,111 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 const test = require("node:test");
-const { createElectronSteamInputService } = require("../packages/steam-bridge/dist/electron.js");
+const { createElectronNativeInputForwarder, createElectronSteamInputService } = require("../packages/steam-bridge/dist/electron.js");
 const { configureSteamElectron } = require("../packages/steam-bridge/dist/electron-app.js");
+
+const nativeEdge = {
+  capturedAtMs: 1, message: 0, wparam: 0x57, lparam: 0, shift: false, control: false,
+  alt: false, clientWidth: 800, clientHeight: 600, x: 300, y: 200
+};
+
+function nativeForwarder(interrupt) {
+  const sent = [];
+  let focusCount = 0;
+  let destroyed = false;
+  const call = (stage) => interrupt?.(stage, input, () => { destroyed = true; });
+  const input = createElectronNativeInputForwarder({
+    isDestroyed: () => destroyed,
+    focus() { focusCount++; call("focus"); },
+    sendInputEvent(event) { sent.push(event.type); call(event.type); },
+    send(_channel, event) { sent.push(event.type); call(event.type); }
+  }, {
+    onFocusChanged(focused) { if (focused) call("activation"); },
+    onBeforeDispatch() { call("dispatch"); return false; },
+    onPointerMove() { call("move"); },
+    getContentSize() { call("size"); return [800, 600]; }
+  });
+  return {
+    input, sent, focusCount: () => focusCount,
+    forward: (kind, properties) => input.forward({ ...nativeEdge, kind, ...properties })
+  };
+}
+
+test("native input honors a focus veto before focusing or forwarding an edge", () => {
+  for (const kind of ["focus", "keyDown", "char", "leftMouseDown", "backMouseDown"]) {
+    let blocked = true;
+    const f = nativeForwarder((stage, input) => {
+      if (stage === "activation" && blocked) input.setActive(false);
+    });
+    f.forward(kind, { shift: true });
+    assert.equal(f.focusCount(), 0, kind);
+    assert.deepEqual(f.sent, [], kind);
+    const state = f.input.getDiagnostics();
+    assert.equal(state.active, false, kind);
+    assert.equal(state.heldKeyCount + state.heldMouseButtonCount, 0, kind);
+    assert.deepEqual(state.modifiers, [], kind);
+    blocked = false;
+    assert.equal(f.forward("keyDown"), true, kind);
+    f.input.release();
+    assert.deepEqual(f.sent, ["keyDown", "keyUp"], kind);
+    assert.equal(f.focusCount(), 1, kind);
+  }
+});
+
+test("native input does not cross a release and immediate reactivation inside host callbacks", () => {
+  for (const [stage, kind] of [["focus", "keyDown"], ["dispatch", "keyDown"], ["dispatch", "char"],
+    ["size", "leftMouseDown"], ["size", "backMouseDown"], ["move", "mouseMove"]]) {
+    const f = nativeForwarder((current, input) => {
+      if (stage !== current) return;
+      input.setActive(false);
+      input.setActive(true);
+    });
+    if (kind === "mouseMove") f.input.setActive(true);
+    assert.equal(f.forward(kind), false, stage + kind);
+    assert.deepEqual(f.sent, [], stage + kind);
+    const state = f.input.getDiagnostics();
+    assert.equal(state.active, true);
+    assert.equal(state.heldKeyCount + state.heldMouseButtonCount, 0);
+    assert.equal(state.rejectedEventCount, 1);
+  }
+});
+
+test("native input rejects renderer loss during dispatch without retaining held state", () => {
+  for (const kind of ["keyDown", "leftMouseDown", "forwardMouseDown"]) {
+    const f = nativeForwarder((stage, _input, destroy) => { if (stage === "dispatch") destroy(); });
+    assert.equal(f.forward(kind, { shift: true }), false);
+    const state = f.input.getDiagnostics();
+    assert.deepEqual(f.sent, []);
+    assert.equal(state.heldKeyCount + state.heldMouseButtonCount, 0);
+    assert.deepEqual(state.modifiers, []);
+    assert.equal(state.active, false);
+  }
+});
+
+test("native pointer capture loss cancels only the interrupted pointer and releases buttons once", () => {
+  let interrupt = false;
+  let nestedRelease = false;
+  const f = nativeForwarder((stage, input) => {
+    if (stage === "size" && interrupt) input.forward({ ...nativeEdge, kind: "captureLost" });
+    if (stage === "mouseUp" && !nestedRelease) {
+      nestedRelease = true;
+      input.forward({ ...nativeEdge, kind: "captureLost" });
+    }
+  });
+  f.forward("keyDown");
+  f.forward("leftMouseDown");
+  f.forward("backMouseDown");
+  interrupt = true;
+  assert.equal(f.forward("rightMouseDown"), false);
+  assert.equal(f.input.getDiagnostics().heldKeyCount, 1);
+  assert.equal(f.input.getDiagnostics().heldMouseButtonCount, 0);
+  assert.deepEqual(f.sent, ["keyDown", "mouseDown", "pointer-down", "mouseUp", "pointer-up"]);
+  interrupt = false;
+  assert.equal(f.forward("rightMouseDown"), true);
+  f.forward("close");
+  assert.equal(f.input.getDiagnostics().active, false);
+  assert.deepEqual(f.sent.slice(-3), ["mouseDown", "mouseUp", "keyUp"]);
+});
 
 function fixture(serviceOptions = {}, managed = false) {
   const windowListeners = new Map();
