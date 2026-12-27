@@ -1,6 +1,6 @@
 # Test Findings Ledger
 
-Last reviewed: 2026-11-29
+Last reviewed: 2026-12-27
 
 This is the fast index for deciding whether a live, manual, expensive, negative,
 or environment-sensitive experiment should be run again. Detailed artifact
@@ -1164,6 +1164,22 @@ condition clears. Do not retry unchanged inputs, delete locks blindly, disable
 host protections, move `v0.4.7` or publish partial artifacts. See
 [the checkpoint](checkpoint-history.md#2026-09-21-release-048-build-tool-correction).
 
+### WIN-IMPORT-PRODUCER-OWNERSHIP-001 — OPEN
+
+Review of the dedicated D3D11 path found that a failed host-sampling wait
+could still lead to a copy. A rejected synchronous import could also discard
+a valid pending frame. The [failed-import contract](windows-copy-completion.md#failed-imports)
+distinguishes rejection before reading the producer from failed completion
+after submission. New [Windows tests](../../crates/native/src/windows_d3d11.rs)
+cover the result and telemetry. A [hardware test](../../crates/native/src/windows_d3d11/hardware_window_tests.rs)
+checks the displayed content, including a failed full or partial host copy
+when the previous frame has the same geometry. Cross-target compilation
+alone leaves the runtime results open.
+
+**Repeat only when** the changed Windows binary can run the two failure
+tests, then run the dedicated-ring and rejected-import cases with a D3D11
+hardware window. Check both the retained frame and the next full refresh.
+
 ### WIN-COPY-FENCE-DWM-FREEZE-001 — OPEN
 
 Production consumers on 0.4.15 report fatal 2,000-ms shared-texture copy
@@ -1271,6 +1287,12 @@ content from repeated presents, or call a speculative workaround proven. See
 [the checkpoint](checkpoint-history.md#2026-09-21-foreground-copy-completion-collapse-after-application-switching).
 
 ### WIN-DEV-BUILDSCRIPT-CONTROL-001 — ENVIRONMENT BLOCKER
+
+On 2026-12-27 an offline Windows 11 compile of the public baseline at
+[`3372082`](https://github.com/jstroh/steam-bridge/commit/337208226793127d6e96eddd7c78748d13b4c252)
+stopped at the `quote` 1.0.47 build script with the same OS error 4551.
+Rust 1.99.0 with MSVC executed no tests. The [baseline CI run](https://github.com/jstroh/steam-bridge/actions/runs/50747120805)
+passed separately. No policy changes or retries.
 
 During versioned `0.4.7` source preparation, local `native:check` could not execute
 Cargo's development `build-script-build` helper: Windows Application Control

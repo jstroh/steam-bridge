@@ -118,7 +118,7 @@ loss rather than a plain stall if either was removed. The copy wait itself also
 checks the host device, so host removal ends the wait as device loss without
 relying on the shared fence reading `UINT64_MAX`. A D3D11 device cannot be
 removed on demand without a real GPU reset, so that check is unit-tested.
-A synchronous import or CPU frame clears the ring's pending and newest frames,
+A successful synchronous import or CPU frame clears the ring's pending and newest frames,
 so an older dedicated frame can never replace it. Turning the option off first
 binds a pending frame that was never shown.
 
@@ -138,6 +138,24 @@ forced on the NVIDIA desktop, so only the decision is unit-tested.
 active, its copy count, creation failures and last error. `gpuTiming` then
 reports the copy device's timestamps. Evidence and the remaining hybrid-laptop
 gate are in `WIN-FRAME-WAIT-BYPASS-LATCH-001`.
+
+## Failed imports
+
+A rejected synchronous import preserves the pending dedicated frame.
+A successful replacement retires that frame. A failed wait for the host
+sample stops the dedicated submission before it reads the producer.
+The native result contains the error and `producerReleaseSafe: true`.
+If a signal fails after the copy has been issued, completion is unknown.
+The producer must stay alive (`producerReleaseSafe: false`). Neither error
+publishes a new frame. Both failures require graphics device recovery.
+
+The synchronous host path copies into a spare texture. With matching
+geometry it reuses that storage across frames. After successful completion
+a full refresh exchanges the spare and the displayed source. A partial
+refresh copies just the changed region back to the current source on the
+same context. If the wait fails, the displayed pixels remain unchanged.
+The [Windows hardware cases](../../crates/native/src/windows_d3d11/hardware_window_tests.rs)
+include a failed same-size replacement followed by a successful patch.
 
 ## Validation
 

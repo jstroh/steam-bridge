@@ -1562,8 +1562,7 @@ pub use macos::*;
 mod windows {
     use super::{checked_native_overlay_frame_byte_len, Buffer, Error};
     use crate::windows_d3d11::{
-        self, FrameLatencyWaitHandle, SharedTextureCopyWaitError, SharedTextureCopyWaitHandle,
-        SharedTextureImportSubmission, WindowsD3d11Renderer,
+        self, FrameLatencyWaitHandle, SharedTextureImportSubmission, WindowsD3d11Renderer,
     };
     use crate::windows_dpi::{
         adjust_window_rect_ex_for_dpi, dpi_for_system, dpi_for_window, menu_geometry_dpi,
@@ -1760,23 +1759,8 @@ mod windows {
         }
     }
 
-    pub struct SharedTextureUpdateRequest {
-        accepted: bool,
-        copy_wait: Option<SharedTextureCopyWaitHandle>,
-    }
+    pub type SharedTextureUpdateRequest = SharedTextureImportSubmission;
 
-    impl SharedTextureUpdateRequest {
-        pub fn is_accepted(&self) -> bool {
-            self.accepted
-        }
-
-        pub fn wait(self) -> Result<bool, SharedTextureCopyWaitError> {
-            if let Some(copy_wait) = self.copy_wait {
-                copy_wait.wait()?;
-            }
-            Ok(self.accepted)
-        }
-    }
     #[link(name = "opengl32")]
     extern "system" {
         fn glClear(mask: u32);
@@ -3107,8 +3091,7 @@ mod windows {
             .as_mut()
             .ok_or_else(|| Error::from_reason("Native overlay host is not open"))?;
         let hwnd = surface.hwnd;
-        let mut accepted = true;
-        let mut copy_wait = None;
+        let mut submission = SharedTextureImportSubmission::Accepted(None);
         match &mut surface.renderer {
             WindowsSurfaceRenderer::D3d11 {
                 renderer,
@@ -3156,7 +3139,7 @@ mod windows {
                     *last_frame_upload = false;
                 }
                 if recovering_device
-                    || import_detected_device_loss
+                    || (asynchronous_completion && import_detected_device_loss)
                     || import_requires_adapter_switch
                 {
                     renderer
@@ -3171,8 +3154,7 @@ mod windows {
                         .map_err(Error::from_reason)?;
                 } else {
                     match import_result {
-                        Ok(SharedTextureImportSubmission::Accepted(wait)) => copy_wait = wait,
-                        Ok(SharedTextureImportSubmission::Dropped) => accepted = false,
+                        Ok(result) => submission = result,
                         Err(error) => {
                             // The current device opened the handle, so validation
                             // or copy-completion failures are not evidence of an
@@ -3186,7 +3168,7 @@ mod windows {
                     *device_lost = false;
                     *device_recovery_count = (*device_recovery_count).saturating_add(1);
                 }
-                if accepted {
+                if submission.updated_frame() {
                     *last_frame_upload = true;
                 }
             },
@@ -3196,16 +3178,13 @@ mod windows {
                 ));
             }
         }
-        if accepted {
+        if submission.updated_frame() {
             surface.source_frame = None;
             // Importing updates the retained D3D source, but a non-continuous
             // session still needs its next pump to present that new source.
             surface.source_frame_dirty = true;
         }
-        Ok(SharedTextureUpdateRequest {
-            accepted,
-            copy_wait,
-        })
+        Ok(submission)
     }
 
     pub fn close() {
@@ -11496,7 +11475,7 @@ void main() {
                 .expect("probe surface")
                 .window;
             let mut events: Vec<serde_json::Value> = Vec::new();
-            let mut collect = |milliseconds: u64, events: &mut Vec<serde_json::Value>| {
+            let collect = |milliseconds: u64, events: &mut Vec<serde_json::Value>| {
                 let deadline = Instant::now() + Duration::from_millis(milliseconds);
                 while Instant::now() < deadline {
                     super::pump().expect("pump the X11 probe window");

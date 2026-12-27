@@ -1,6 +1,6 @@
 # Current Work Checkpoint
 
-Last reviewed: 2026-12-21 UTC
+Last reviewed: 2026-12-27 UTC
 
 This is the replace-in-place recovery checkpoint described in
 [`AGENTS.md`](../../AGENTS.md). Earlier checkpoints, from the 2026-07 release
@@ -12,36 +12,34 @@ Standing architecture decisions live in the
 
 ## Active goal
 
-Keep Windows texture copies moving when the compositor delays a host fence.
-The [copy-completion notes](windows-copy-completion.md) cover the new host
-event query and dedicated ring policy. With sampling held, the previous
-selector queued the fifth copy behind an unfinished sample. The ready-only
-selector and deferred presentation passed the same model, including repeated
-partial updates. A separate model now recognizes a completed host copy while
-the fence is still pending. Neither model establishes a driver fix.
+Prepare 0.4.21 locally from `3372082`. Preserve pending and visible frames
+on rejected imports, report whether the producer can safely release each
+failed copy and keep controller and focus changes from generating actions.
+Keep releases for continuous holds across a stale disconnect poll.
+See the [copy contract](windows-copy-completion.md#failed-imports) and
+[Steam Input guidance](../steam-input.md). The API shape is unchanged.
 
 [CI 50743357284](https://github.com/jstroh/steam-bridge/actions/runs/50743357284)
-at `c98ccef` passed the Windows software-rendered test that delays a host
-fence and reuses its query. The Windows native suite passed 130 tests with
-14 ignored. The separate npm audit failed. The build lock refresh includes
-[compatibility adapters](../../vendor/glob-hardening.md#build-adapters)
-for older build callers and moves the archive checks to tar 8. It leaves
-the published package interface and the dependency gate unchanged.
+at `c98ccef` passed the Windows delayed-fence test, including event query
+reuse. Windows reported 130 passed and 14 ignored. The separate npm check
+failed. After the [build adapters](../../vendor/glob-hardening.md#build-adapters)
+landed, [CI 50745772294](https://github.com/jstroh/steam-bridge/actions/runs/50745772294)
+exposed an empty Windows archive when path identifiers were unavailable.
+[CI 50747120805](https://github.com/jstroh/steam-bridge/actions/runs/50747120805)
+passed on `3372082` with the handle-based fallback. This is the baseline.
 
-[CI 50745772294](https://github.com/jstroh/steam-bridge/actions/runs/50745772294)
-at `330c6a8` passed npm and exposed two remaining checks. Cargo now locks
-`serde_json` at 1.0.157. The Windows archive test failed with an empty tar.
-Simulating unavailable path identifiers reproduces that failure. Archive
-creation now supplies a checked file handle's identifiers in that case and
-treats skipped inputs as errors. The regression retains all seven fixture
-files and rejects a different second handle.
+The local checks below cover the new copy and input paths. Damage fully
+outside the presented area skips the copy without subtracting disjoint
+unsigned coordinates. A Windows baseline build stopped at the
+[existing host policy](test-findings-ledger.md#win-dev-buildscript-control-001--environment-blocker).
+Verify the native build and tests on each target in CI.
 
-Verify CI on the combined source and qualify a signed candidate on affected
-hardware. Exercise the visible-window pressure test, repeated
-focus changes, overlay transitions, partial updates and both copy modes.
-Record stalls, producer ownership and the last visible frame. Keep
+On affected hardware qualify the signed candidate with both copy modes,
+visible-window pressure, rejected imports, repeated focus and overlay
+transitions, partial updates and reconnects. Record stalls, ownership and
+the last visible frame. Keep
 [WIN-COPY-FENCE-DWM-FREEZE-001](test-findings-ledger.md#win-copy-fence-dwm-freeze-001--open)
-open pending that evidence. This is a source change only.
+open until that evidence exists. No publication or live qualification yet.
 
 ## Prior Windows menu candidate
 
@@ -2137,6 +2135,17 @@ signing policy and Steam Input example were checked against the code and
 corrected. Relative links and anchors across all tracked Markdown are clean.
 
 ## Last verification
+
+- 2026-12-27, local 0.4.21 on Apple Silicon. Node 22.13.0 and npm 11.21.3
+  passed the platform checks (105 passed, 3 skipped), 625 JS tests, 56 native
+  tests, API and format checks, and package smoke with 95 packaging tests.
+  The packed JS runtime passed Node 18, 20, 22 and 24. The native development
+  library loaded with both companions on Mac. A hidden Electron 45.8.2
+  renderer exercised both preloads, input delivery, simulated focus changes
+  and reload with synthetic devices. No live Steam client was involved.
+  Windows and Linux Rust test sources type-checked without host build scripts.
+  The two rectangle tests also ran separately with overflow checks enabled.
+  Native execution on those targets and hardware qualification are pending.
 
 - 2026-10-27 dependency refresh (unreleased source on main): development tools
   advance to `@electron/asar` 4.3.1, `@napi-rs/cli` 3.10.9, `@sentry/cli`

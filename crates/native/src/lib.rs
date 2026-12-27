@@ -105,7 +105,7 @@ impl Drop for NativeOverlaySharedTextureCopyPermit {
 fn try_reserve_native_overlay_shared_texture_copy_job(
 ) -> Option<NativeOverlaySharedTextureCopyPermit> {
     let prior = NATIVE_OVERLAY_SHARED_TEXTURE_COPY_JOB_COUNT
-        .fetch_update(
+        .try_update(
             std::sync::atomic::Ordering::AcqRel,
             std::sync::atomic::Ordering::Acquire,
             |count| (count < NATIVE_OVERLAY_SHARED_TEXTURE_COPY_JOB_LIMIT).then_some(count + 1),
@@ -150,7 +150,16 @@ fn complete_native_overlay_shared_texture_copy(job: NativeOverlaySharedTextureCo
     // submission and Flush are asynchronous, so acknowledge only after the
     // fence or legacy event query proves that the bridge-owned copy no longer
     // reads that producer.
-    let result = match job.request.wait() {
+    let result = native_overlay_shared_texture_copy_result(job.request.wait());
+    job.completion
+        .call(result, ThreadsafeFunctionCallMode::NonBlocking);
+}
+
+#[cfg(target_os = "windows")]
+fn native_overlay_shared_texture_copy_result(
+    result: Result<bool, windows_d3d11::SharedTextureCopyWaitError>,
+) -> serde_json::Value {
+    match result {
         Ok(true) => serde_json::json!({
             "accepted": true,
             "producerReleaseSafe": true,
@@ -162,7 +171,7 @@ fn complete_native_overlay_shared_texture_copy(job: NativeOverlaySharedTextureCo
         Err(error) => {
             let mut result = serde_json::json!({
                 "error": error.message,
-                "producerReleaseSafe": false,
+                "producerReleaseSafe": error.producer_release_safe,
             });
             if let Some(diagnostics) = error.copy_diagnostics {
                 result["copyDiagnostics"] = serde_json::json!(diagnostics);
@@ -172,9 +181,7 @@ fn complete_native_overlay_shared_texture_copy(job: NativeOverlaySharedTextureCo
             }
             result
         }
-    };
-    job.completion
-        .call(result, ThreadsafeFunctionCallMode::NonBlocking);
+    }
 }
 
 #[cfg(target_os = "windows")]
@@ -1780,7 +1787,7 @@ pub fn begin_native_overlay_host_shared_texture_copy(
             presentation_width,
             presentation_height,
         )?;
-        if !request.is_accepted() {
+        if matches!(request, native_surface::SharedTextureUpdateRequest::Dropped) {
             return Ok(false);
         }
         let job = NativeOverlaySharedTextureCopyJob {

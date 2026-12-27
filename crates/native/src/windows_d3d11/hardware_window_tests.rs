@@ -237,7 +237,7 @@ unsafe fn import_and_wait(
     producer: &SharedProducerTexture,
     content_rect: (u32, u32, u32, u32),
 ) {
-    match renderer
+    let submission = renderer
         .begin_import_shared_texture(
             producer.handle.0 as usize,
             320,
@@ -245,12 +245,11 @@ unsafe fn import_and_wait(
             content_rect,
             (0, 0, 320, 200),
         )
-        .expect("import")
-    {
-        SharedTextureImportSubmission::Accepted(Some(wait)) => wait.wait().expect("copy"),
-        SharedTextureImportSubmission::Accepted(None) => {}
-        SharedTextureImportSubmission::Dropped => panic!("single in-flight copy was dropped"),
-    }
+        .expect("import");
+    assert!(
+        submission.wait().expect("copy"),
+        "single in-flight copy was dropped"
+    );
 }
 
 #[test]
@@ -340,22 +339,7 @@ fn copy_diagnostics_report_gpu_timing_and_same_adapter_luids() {
         let mut renderer = WindowsD3d11Renderer::new(hwnd, 320, 200).expect("renderer");
         let producer = create_shared_producer_texture(&renderer, 320, 200);
         for _ in 0..(GPU_COPY_TIMING_SAMPLE_INTERVAL * 3 + 1) {
-            match renderer
-                .begin_import_shared_texture(
-                    producer.handle.0 as usize,
-                    320,
-                    200,
-                    (0, 0, 320, 200),
-                    (0, 0, 320, 200),
-                )
-                .expect("import")
-            {
-                SharedTextureImportSubmission::Accepted(Some(wait)) => wait.wait().expect("copy"),
-                SharedTextureImportSubmission::Accepted(None) => {}
-                SharedTextureImportSubmission::Dropped => {
-                    panic!("single in-flight copy was dropped")
-                }
-            }
+            import_and_wait(&mut renderer, &producer, (0, 0, 320, 200));
             renderer.render([0.0, 0.0, 0.0, 1.0]).expect("render");
             pump_test_window_messages();
         }
@@ -530,6 +514,240 @@ unsafe fn dedicated_renderer_with_pending_red(
     import_and_wait(&mut renderer, &producer, (0, 0, 320, 200));
     assert!(renderer.dedicated_copy_device_active());
     (renderer, producer)
+}
+
+#[test]
+#[ignore = "requires a real GPU and a visible desktop"]
+fn rejected_synchronous_import_keeps_the_pending_dedicated_frame() {
+    unsafe {
+        let hwnd = create_test_window(336, 239);
+        let (mut renderer, producer) = dedicated_renderer_with_pending_red(hwnd);
+        let pending = renderer.dedicated_copy.as_ref().unwrap().pending.unwrap();
+        producer.paint([0.0, 1.0, 0.0, 1.0]);
+        let error = renderer
+            .import_shared_texture(
+                producer.handle.0 as usize,
+                319,
+                200,
+                (0, 0, 319, 200),
+                (0, 0, 319, 200),
+            )
+            .expect_err("mismatched width");
+        assert!(error.contains("320x200, expected 319x200"), "{error}");
+        let dedicated = renderer.dedicated_copy.as_ref().unwrap();
+        assert_eq!(dedicated.pending, Some(pending));
+        assert_eq!(dedicated.newest, Some(pending.0));
+        assert_eq!(renderer.shared_texture_import_count(), 1);
+        render_until_presented(&mut renderer);
+        assert_eq!(
+            read_presented_source_pixels(&renderer, &[(100, 60)])[0],
+            [0, 0, 255, 255]
+        );
+        import_and_wait(&mut renderer, &producer, (80, 40, 60, 60));
+        render_until_presented(&mut renderer);
+        assert_eq!(
+            read_presented_source_pixels(&renderer, &[(10, 10), (100, 60)]),
+            vec![[0, 0, 255, 255], [0, 255, 0, 255]]
+        );
+        drop(renderer);
+        drop(producer);
+        wm::DestroyWindow(hwnd);
+    }
+}
+
+#[test]
+#[ignore = "requires a real GPU and a visible desktop"]
+fn failed_synchronous_completion_keeps_the_pending_dedicated_frame() {
+    unsafe {
+        let hwnd = create_test_window(336, 239);
+        let (mut renderer, producer) = dedicated_renderer_with_pending_red(hwnd);
+        let pending = renderer.dedicated_copy.as_ref().unwrap().pending.unwrap();
+        let failed = "Timed out waiting for the Electron shared texture copy";
+        renderer.synchronous_copy_failure = Some(failed.to_owned());
+        producer.paint([0.0, 1.0, 0.0, 1.0]);
+        let error = renderer
+            .import_shared_texture(
+                producer.handle.0 as usize,
+                320,
+                200,
+                (0, 0, 320, 200),
+                (0, 0, 320, 200),
+            )
+            .expect_err("failed synchronous completion");
+        assert_eq!(error, failed);
+        assert!(renderer.synchronous_copy_failure.is_none());
+        let dedicated = renderer.dedicated_copy.as_ref().unwrap();
+        assert_eq!(dedicated.pending, Some(pending));
+        assert_eq!(dedicated.newest, Some(pending.0));
+        assert!(renderer.source_texture.is_none());
+        assert_eq!(renderer.shared_texture_import_count(), 1);
+        render_until_presented(&mut renderer);
+        assert_eq!(
+            read_presented_source_pixels(&renderer, &[(100, 60)])[0],
+            [0, 0, 255, 255]
+        );
+        drop(renderer);
+        drop(producer);
+        wm::DestroyWindow(hwnd);
+    }
+}
+
+#[test]
+#[ignore = "requires a real GPU and a visible desktop"]
+fn failed_host_copies_leave_full_and_partial_pixels_unpublished() {
+    unsafe {
+        let hwnd = create_test_window(336, 239);
+        let mut renderer = WindowsD3d11Renderer::new(hwnd, 320, 200).expect("renderer");
+        let producer = create_shared_producer_texture(&renderer, 352, 224);
+        let viewport = (18, 12, 320, 200);
+        let patch = (98, 52, 60, 60);
+        let import = |renderer: &mut WindowsD3d11Renderer, damage| {
+            renderer.import_shared_texture(producer.handle.0 as usize, 352, 224, damage, viewport)
+        };
+        let red = [0, 0, 255, 255];
+        let blue = [255, 0, 0, 255];
+        let sample = |renderer: &mut WindowsD3d11Renderer| {
+            render_until_presented(renderer);
+            read_presented_source_pixels(renderer, &[(10, 10), (80, 40), (139, 99), (140, 100)])
+        };
+        producer.paint([1.0, 0.0, 0.0, 1.0]);
+        import(&mut renderer, viewport).expect("initial red texture");
+        assert_eq!(sample(&mut renderer), vec![red; 4]);
+        let first = renderer.source_texture.clone();
+        for damage in [viewport, patch] {
+            producer.paint([0.0, 1.0, 0.0, 1.0]);
+            let failed = "Timed out waiting for the Electron shared texture copy";
+            renderer.synchronous_copy_failure = Some(failed.to_owned());
+            assert_eq!(import(&mut renderer, damage).unwrap_err(), failed);
+            assert!(renderer.synchronous_copy_failure.is_none());
+            assert_eq!(renderer.source_texture, first);
+            assert_eq!(renderer.shared_texture_import_count(), 1);
+            assert_eq!(sample(&mut renderer), vec![red; 4]);
+        }
+        producer.paint([0.0, 0.0, 1.0, 1.0]);
+        import(&mut renderer, patch).expect("successful partial blue patch");
+        assert_eq!(sample(&mut renderer), vec![red, blue, blue, red]);
+        assert_eq!(renderer.source_texture, first);
+        let spare = renderer.host_copy_spare.as_ref().unwrap().0.clone();
+        import(&mut renderer, viewport).expect("publish full blue from spare");
+        assert_eq!(sample(&mut renderer), vec![blue; 4]);
+        assert_eq!(renderer.source_texture.as_ref(), Some(&spare));
+        assert_eq!(
+            renderer.host_copy_spare.as_ref().map(|pair| &pair.0),
+            first.as_ref()
+        );
+        assert_eq!(renderer.shared_texture_import_count(), 3);
+        assert_eq!(renderer.shared_texture_full_copy_count(), 2);
+        assert_eq!(renderer.shared_texture_partial_copy_count(), 1);
+        assert_eq!(renderer.shared_texture_storage_recreate_count(), 1);
+        drop(renderer);
+        drop(producer);
+        wm::DestroyWindow(hwnd);
+    }
+}
+
+#[test]
+#[ignore = "requires a real GPU and a visible desktop"]
+fn dropped_resize_keeps_the_pending_frame_and_invalidates_the_damage_base() {
+    unsafe {
+        let hwnd = create_test_window(336, 239);
+        let (mut renderer, producer) = dedicated_renderer_with_pending_red(hwnd);
+        let pending = renderer.dedicated_copy.as_ref().unwrap().pending.unwrap();
+        let slots: Vec<_> = (0..renderer.shared_texture_copy_slots.len())
+            .map(|_| {
+                try_reserve_shared_texture_copy_slot(&renderer.shared_texture_copy_slots)
+                    .expect("slot")
+            })
+            .collect();
+        assert!(!slots.is_empty());
+        producer.paint([0.0, 1.0, 0.0, 1.0]);
+        let result = renderer
+            .begin_import_shared_texture(
+                producer.handle.0 as usize,
+                320,
+                200,
+                (0, 0, 80, 40),
+                (0, 0, 319, 200),
+            )
+            .expect("resize import");
+        assert!(matches!(result, SharedTextureImportSubmission::Dropped));
+        drop(slots);
+        let dedicated = renderer.dedicated_copy.as_ref().unwrap();
+        assert_eq!(dedicated.ring_width, 320);
+        assert_eq!(dedicated.pending, Some(pending));
+        assert_eq!(dedicated.newest, None);
+        assert_eq!(renderer.shared_texture_import_count(), 1);
+        render_until_presented(&mut renderer);
+        assert_eq!(
+            read_presented_source_pixels(&renderer, &[(100, 60)])[0],
+            [0, 0, 255, 255]
+        );
+        import_and_wait(&mut renderer, &producer, (0, 0, 80, 40));
+        assert_eq!(renderer.shared_texture_full_copy_count(), 2);
+        render_until_presented(&mut renderer);
+        assert_eq!(
+            read_presented_source_pixels(&renderer, &[(10, 10), (100, 60)]),
+            vec![[0, 255, 0, 255], [0, 255, 0, 255]]
+        );
+        drop(renderer);
+        drop(producer);
+        wm::DestroyWindow(hwnd);
+    }
+}
+
+#[test]
+#[ignore = "requires a real GPU and a visible desktop"]
+fn a_full_dedicated_ring_drops_damage_and_forces_a_full_refresh() {
+    unsafe {
+        let hwnd = create_test_window(336, 239);
+        let (mut renderer, producer) = dedicated_renderer_with_pending_red(hwnd);
+        render_until_presented(&mut renderer);
+        let dedicated = renderer.dedicated_copy.as_mut().unwrap();
+        let displayed = dedicated.displayed.unwrap();
+        let held = dedicated.next_sampled_value + 1;
+        let recorded: Vec<_> = dedicated
+            .ring
+            .iter_mut()
+            .map(|slot| std::mem::replace(&mut slot.last_sampled_value, held))
+            .collect();
+        producer.paint([0.0, 1.0, 0.0, 1.0]);
+        let submission = renderer
+            .begin_import_shared_texture(
+                producer.handle.0 as usize,
+                320,
+                200,
+                (0, 0, 80, 40),
+                (0, 0, 320, 200),
+            )
+            .expect("import");
+        assert!(matches!(submission, SharedTextureImportSubmission::Dropped));
+        assert_eq!(renderer.shared_texture_copy_saturation_drop_count(), 1);
+        assert_eq!(renderer.shared_texture_import_count(), 1);
+        assert_eq!(renderer.dedicated_copy_count, 1);
+        assert_eq!(renderer.shared_texture_copies_in_flight(), 0);
+        assert_eq!(
+            read_presented_source_pixels(&renderer, &[(10, 10)])[0],
+            [0, 0, 255, 255]
+        );
+        let dedicated = renderer.dedicated_copy.as_mut().unwrap();
+        assert_eq!(dedicated.displayed, Some(displayed));
+        assert_eq!(dedicated.pending, None);
+        assert_eq!(dedicated.newest, None);
+        for (slot, value) in dedicated.ring.iter_mut().zip(recorded) {
+            slot.last_sampled_value = value;
+        }
+        import_and_wait(&mut renderer, &producer, (80, 40, 60, 60));
+        assert_eq!(renderer.shared_texture_full_copy_count(), 2);
+        assert_eq!(renderer.shared_texture_partial_copy_count(), 0);
+        render_until_presented(&mut renderer);
+        assert_eq!(
+            read_presented_source_pixels(&renderer, &[(10, 10), (100, 60)]),
+            vec![[0, 255, 0, 255], [0, 255, 0, 255]]
+        );
+        drop(renderer);
+        drop(producer);
+        wm::DestroyWindow(hwnd);
+    }
 }
 
 #[test]

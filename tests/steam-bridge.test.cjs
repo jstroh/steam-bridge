@@ -1631,7 +1631,9 @@ test("Windows standalone D3D host uses native chrome, app menus, and high-refres
   assert.match(d3dSource, /WAIT_FAILED[\s\S]*?use_event_wait = false[\s\S]*?GetCompletedValue/);
   assert.match(source, /"submissionFailureCount"/);
   assert.match(source, /"terminalFailureCount"/);
-  assert.match(nativeSource, /"producerReleaseSafe": false/);
+  assert.match(nativeSource, /"producerReleaseSafe": error\.producer_release_safe/);
+  assert.match(d3dSource, /impl From<String> for SharedTextureCopyWaitError[\s\S]*?producer_release_safe: false/);
+  assert.match(d3dSource, /Self::RejectedBeforeCopy\(message\) => Err\(SharedTextureCopyWaitError \{\s*producer_release_safe: true/);
   assert.match(d3dSource, /frame_statistics_counter_delta/);
   assert.doesNotMatch(d3dSource, /PresentCount\.wrapping_sub|PresentRefreshCount\s*\.wrapping_sub/);
   assert.match(d3dSource, /SetEventOnCompletion/);
@@ -1721,9 +1723,9 @@ test("Windows standalone D3D host uses native chrome, app menus, and high-refres
   assert.match(nativeSource, /try_reserve_native_overlay_shared_texture_copy_job/);
   assert.doesNotMatch(nativeSource, /NativeOverlaySharedTextureCopyTask/);
   assert.doesNotMatch(nativeSource, /AsyncTask|impl Task for/);
+  const dropCheck = nativeSource.indexOf("if matches!(request, native_surface::SharedTextureUpdateRequest::Dropped)");
   assert.ok(
-    nativeSource.indexOf("if !request.is_accepted()")
-      < nativeSource.indexOf("dispatcher.send(job)"),
+    dropCheck >= 0 && dropCheck < nativeSource.indexOf("dispatcher.send(job)"),
     "saturated frames must be rejected before the dedicated completion dispatcher"
   );
   assert.ok(
@@ -27371,6 +27373,20 @@ test("Windows asynchronous shared-texture completion rejects native errors and m
   });
   completions.shift()({ accepted: true, producerReleaseSafe: true });
   assert.equal(await explicitlySafe, true);
+
+  const rejectedBeforeCopy = session.updateSharedTextureAsync({
+    handle: Buffer.alloc(8, 17),
+    width: 1,
+    height: 1,
+  });
+  completions.shift()({ error: "sampling wait failed before copy", producerReleaseSafe: true });
+  await assert.rejects(rejectedBeforeCopy, (error) => {
+    assert.equal(error.name, "NativeOverlaySharedTextureCopyError");
+    assert.equal(error.producerReleaseSafe, true);
+    assert.match(error.message, /sampling wait failed before copy/);
+    assert.equal(Object.hasOwn(error, "firstFailure"), false);
+    return true;
+  });
 
   const nativeFailure = session.updateSharedTextureAsync({
     handle: Buffer.alloc(8, 10),

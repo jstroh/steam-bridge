@@ -443,6 +443,7 @@ pub struct SharedTextureCopyTimeoutDiagnostics {
 #[derive(Debug)]
 pub struct SharedTextureCopyWaitError {
     pub message: String,
+    pub producer_release_safe: bool,
     pub copy_diagnostics: Option<Box<SharedTextureCopyTimeoutDiagnostics>>,
     pub first_failure: Option<Box<SharedTextureCopyFirstFailure>>,
 }
@@ -451,6 +452,7 @@ impl From<String> for SharedTextureCopyWaitError {
     fn from(message: String) -> Self {
         Self {
             message,
+            producer_release_safe: false,
             copy_diagnostics: None,
             first_failure: None,
         }
@@ -665,6 +667,7 @@ impl SharedTextureCopyWaitHandle {
                     .fetch_add(1, Ordering::Release);
                 return Err(SharedTextureCopyWaitError {
                     message,
+                    producer_release_safe: false,
                     copy_diagnostics: Some(Box::new(copy_diagnostics)),
                     first_failure: None,
                 });
@@ -699,7 +702,44 @@ impl Drop for SharedTextureCopyWaitHandle {
 
 pub enum SharedTextureImportSubmission {
     Accepted(Option<SharedTextureCopyWaitHandle>),
+    RejectedBeforeCopy(String),
     Dropped,
+}
+
+impl SharedTextureImportSubmission {
+    fn failed_sampling_wait(
+        telemetry: &SharedTextureCopyTelemetry,
+        error: windows::core::Error,
+    ) -> Self {
+        let message = format!(
+            "The dedicated copy device could not wait for host sampling: {error}; the native graphics device must be restarted"
+        );
+        telemetry
+            .submission_failure_count
+            .fetch_add(1, Ordering::Release);
+        telemetry.record_terminal_failure(&message);
+        Self::RejectedBeforeCopy(message)
+    }
+
+    pub fn updated_frame(&self) -> bool {
+        match self {
+            Self::Accepted(Some(wait)) => wait.submission_error.is_none(),
+            Self::Accepted(None) => true,
+            Self::RejectedBeforeCopy(_) | Self::Dropped => false,
+        }
+    }
+
+    pub fn wait(self) -> Result<bool, SharedTextureCopyWaitError> {
+        match self {
+            Self::Accepted(Some(wait)) => wait.wait().map(|_| true),
+            Self::Accepted(None) => Ok(true),
+            Self::RejectedBeforeCopy(message) => Err(SharedTextureCopyWaitError {
+                producer_release_safe: true,
+                ..message.into()
+            }),
+            Self::Dropped => Ok(false),
+        }
+    }
 }
 
 pub struct FrameLatencyWaitHandle {
@@ -1195,19 +1235,19 @@ impl DedicatedCopyDevice {
         })
     }
 
-    unsafe fn ensure_ring(
-        &mut self,
+    unsafe fn prepare_ring(
+        &self,
         host_device: &ID3D11Device,
         width: u32,
         height: u32,
         format: DXGI_FORMAT,
-    ) -> Result<bool, String> {
+    ) -> Result<Option<Vec<DedicatedCopySlot>>, String> {
         if !self.ring.is_empty()
             && self.ring_width == width
             && self.ring_height == height
             && self.ring_format == format
         {
-            return Ok(false);
+            return Ok(None);
         }
         let desc = D3D11_TEXTURE2D_DESC {
             Width: width,
@@ -1254,16 +1294,7 @@ impl DedicatedCopyDevice {
                 last_sampled_value: 0,
             });
         }
-        self.ring = ring;
-        self.ring_width = width;
-        self.ring_height = height;
-        self.ring_format = format;
-        self.next_ring_index = 0;
-        self.pressure_flushed = false;
-        self.pending = None;
-        self.displayed = None;
-        self.newest = None;
-        Ok(true)
+        Ok(Some(ring))
     }
 
     unsafe fn sampled_progress(&self) -> Result<u64, String> {
@@ -1543,6 +1574,7 @@ pub struct WindowsD3d11Renderer {
     sampler: Option<ID3D11SamplerState>,
     source_texture: Option<ID3D11Texture2D>,
     source_view: Option<ID3D11ShaderResourceView>,
+    host_copy_spare: Option<(ID3D11Texture2D, ID3D11ShaderResourceView)>,
     source_mode: Option<SourceMode>,
     source_width: u32,
     source_height: u32,
@@ -1601,6 +1633,8 @@ pub struct WindowsD3d11Renderer {
     // fence-capable renderers do not allocate or acquire this lock.
     shared_texture_context_lock: Option<Arc<Mutex<()>>>,
     shared_texture_copy_query: ID3D11Query,
+    #[cfg(test)]
+    synchronous_copy_failure: Option<String>,
     shared_texture_copy_fence: Option<ID3D11Fence>,
     shared_texture_copy_context4: Option<ID3D11DeviceContext4>,
     shared_texture_copy_slots: Vec<Arc<SharedTextureCopySlot>>,
@@ -1677,7 +1711,10 @@ impl WindowsD3d11Renderer {
                         presentation_rect,
                     ) {
                         Ok(()) => return Ok(renderer),
-                        Err(error) => failures.push(format!("{label}: {error}")),
+                        Err(error) if is_shared_texture_adapter_open_error(&error) => {
+                            failures.push(format!("{label}: {error}"));
+                        }
+                        Err(error) => return Err(error),
                     }
                 }
                 Err(error) => failures.push(format!("{label}: renderer creation failed: {error}")),
@@ -1698,7 +1735,10 @@ impl WindowsD3d11Renderer {
                         presentation_rect,
                     ) {
                         Ok(()) => return Ok(renderer),
-                        Err(error) => failures.push(format!("{label}: {error}")),
+                        Err(error) if is_shared_texture_adapter_open_error(&error) => {
+                            failures.push(format!("{label}: {error}"));
+                        }
+                        Err(error) => return Err(error),
                     }
                 }
                 Err(error) => failures.push(format!("{label}: renderer creation failed: {error}")),
@@ -1912,6 +1952,7 @@ impl WindowsD3d11Renderer {
             sampler,
             source_texture: None,
             source_view: None,
+            host_copy_spare: None,
             source_mode: None,
             source_width: 0,
             source_height: 0,
@@ -1970,6 +2011,8 @@ impl WindowsD3d11Renderer {
             max_repeated_refreshes_per_sample: 0,
             shared_texture_context_lock,
             shared_texture_copy_query,
+            #[cfg(test)]
+            synchronous_copy_failure: None,
             shared_texture_copy_fence,
             shared_texture_copy_context4,
             shared_texture_copy_slots,
@@ -2158,6 +2201,7 @@ impl WindowsD3d11Renderer {
             let view = create_source_view(&self.device, &texture)?;
             self.source_texture = Some(texture);
             self.source_view = Some(view);
+            self.host_copy_spare = None;
             self.source_mode = Some(SourceMode::Cpu);
             self.source_width = width;
             self.source_height = height;
@@ -2199,6 +2243,7 @@ impl WindowsD3d11Renderer {
                 wait.wait().map_err(|error| error.message)
             }
             SharedTextureImportSubmission::Accepted(None) => Ok(()),
+            SharedTextureImportSubmission::RejectedBeforeCopy(message) => Err(message),
             SharedTextureImportSubmission::Dropped => {
                 Err("Synchronous Electron shared-texture copy was unexpectedly dropped".to_owned())
             }
@@ -2274,7 +2319,6 @@ impl WindowsD3d11Renderer {
                 presentation_rect,
             );
         }
-        self.forget_dedicated_frames();
         let device1: ID3D11Device1 = self
             .device
             .cast()
@@ -2386,10 +2430,24 @@ impl WindowsD3d11Renderer {
         } else {
             None
         };
-        if storage_recreated {
-            self.texture_adapter_luid = shared_resource_adapter_luid(handle);
-            self.shared_texture_storage_recreate_count =
-                self.shared_texture_storage_recreate_count.saturating_add(1);
+        let stage_existing = !storage_recreated
+            && copy_rect.is_some()
+            && copy_slot_reservation.as_ref().is_none_or(|reservation| {
+                self.shared_texture_copy_fence.is_some()
+                    && self.shared_texture_copy_context4.is_some()
+                    && reservation
+                        .slot
+                        .as_ref()
+                        .and_then(|slot| slot.query.get())
+                        .zip(self.shared_texture_context_lock.as_ref())
+                        .is_none()
+            });
+        let mut replacement = if stage_existing {
+            self.host_copy_spare.take()
+        } else {
+            None
+        };
+        if (storage_recreated || stage_existing) && replacement.is_none() {
             let owned_desc = D3D11_TEXTURE2D_DESC {
                 Width: presentation_width,
                 Height: presentation_height,
@@ -2419,8 +2477,7 @@ impl WindowsD3d11Renderer {
             })?;
             self.context
                 .ClearRenderTargetView(&clear_view, &[0.0, 0.0, 0.0, 1.0]);
-            self.source_texture = Some(owned_texture);
-            self.source_view = Some(view);
+            replacement = Some((owned_texture, view));
         }
         let mut copy_wait = None;
         if let Some((copy_x, copy_y, copy_width, copy_height)) = copy_rect {
@@ -2433,9 +2490,10 @@ impl WindowsD3d11Renderer {
                 bottom: copy_y + copy_height,
                 back: 1,
             };
-            let destination_texture = self
-                .source_texture
+            let destination_texture = replacement
                 .as_ref()
+                .map(|(texture, _)| texture)
+                .or(self.source_texture.as_ref())
                 .ok_or_else(|| "Shared-copy texture was not created".to_owned())?
                 .clone();
             enum AsyncCopySubmission {
@@ -2628,6 +2686,37 @@ impl WindowsD3d11Renderer {
                 }
                 None => self.wait_for_shared_texture_copy()?,
             }
+            if copy_wait
+                .as_ref()
+                .is_some_and(|wait| wait.submission_error.is_some())
+            {
+                return Ok(SharedTextureImportSubmission::Accepted(copy_wait));
+            }
+            if stage_existing && copy_rect != Some(presentation_rect) {
+                if let Some(current) = self.source_texture.as_ref() {
+                    let left = copy_x - presentation_x;
+                    let top = copy_y - presentation_y;
+                    let damage = D3D11_BOX {
+                        left,
+                        top,
+                        front: 0,
+                        right: left + copy_width,
+                        bottom: top + copy_height,
+                        back: 1,
+                    };
+                    self.context.CopySubresourceRegion(
+                        current,
+                        0,
+                        left,
+                        top,
+                        0,
+                        &destination_texture,
+                        0,
+                        Some(&damage),
+                    );
+                    self.host_copy_spare = replacement.take();
+                }
+            }
             if copy_rect == Some(presentation_rect) {
                 self.shared_texture_full_copy_count =
                     self.shared_texture_full_copy_count.saturating_add(1);
@@ -2636,6 +2725,21 @@ impl WindowsD3d11Renderer {
                     self.shared_texture_partial_copy_count.saturating_add(1);
             }
         }
+        if let Some((texture, view)) = replacement {
+            let previous = self
+                .source_texture
+                .replace(texture)
+                .zip(self.source_view.replace(view));
+            if storage_recreated {
+                self.host_copy_spare = None;
+                self.texture_adapter_luid = shared_resource_adapter_luid(handle);
+                self.shared_texture_storage_recreate_count =
+                    self.shared_texture_storage_recreate_count.saturating_add(1);
+            } else {
+                self.host_copy_spare = previous;
+            }
+        }
+        self.forget_dedicated_frames();
         self.source_mode = Some(SourceMode::SharedTexture);
         self.source_width = presentation_width;
         self.source_height = presentation_height;
@@ -2673,6 +2777,10 @@ impl WindowsD3d11Renderer {
                     format!("ID3D11DeviceContext::GetData for shared texture copy failed: {error}")
                 })?;
             if completed != 0 {
+                #[cfg(test)]
+                if let Some(error) = self.synchronous_copy_failure.take() {
+                    return Err(error);
+                }
                 let duration_micros = started.elapsed().as_micros().min(u64::MAX as u128) as u64;
                 self.shared_texture_copy_telemetry
                     .last_duration_micros
@@ -2773,6 +2881,7 @@ impl WindowsD3d11Renderer {
             self.dedicated_copy = None;
         }
         self.source_texture = None;
+        self.host_copy_spare = None;
     }
 
     fn forget_dedicated_frames(&mut self) {
@@ -2902,13 +3011,13 @@ impl WindowsD3d11Renderer {
                 desc.Height
             ));
         }
-        let ring_recreated = dedicated.ensure_ring(
+        let replacement_ring = dedicated.prepare_ring(
             &host_device,
             presentation_width,
             presentation_height,
             desc.Format,
         )?;
-        let full_copy = ring_recreated
+        let full_copy = replacement_ring.is_some()
             || presentation_changed
             || !source_was_shared_texture
             || dedicated.newest.is_none();
@@ -2940,80 +3049,79 @@ impl WindowsD3d11Renderer {
         let copy_submitted_at = Instant::now();
         let base_slot = if full_copy { None } else { dedicated.newest };
         let completed_sampled_value = dedicated.sampled_progress()?;
-        let Some(slot_index) = dedicated.select_ring_slot(completed_sampled_value) else {
+        let slot_index = if replacement_ring.is_some() {
+            0
+        } else if let Some(index) = dedicated.select_ring_slot(completed_sampled_value) {
+            index
+        } else {
             dedicated.newest = None;
             self.shared_texture_copy_saturation_drop_count = self
                 .shared_texture_copy_saturation_drop_count
                 .saturating_add(1);
             return Ok(SharedTextureImportSubmission::Dropped);
         };
-        let mut submission_error = None;
-        let last_sampled_value = dedicated.ring[slot_index].last_sampled_value;
+        let ring = replacement_ring.as_deref().unwrap_or(&dedicated.ring);
+        let last_sampled_value = ring[slot_index].last_sampled_value;
         if last_sampled_value > 0 {
             if let Err(error) = dedicated
                 .context4
                 .Wait(&dedicated.copy_sampled_fence, last_sampled_value)
             {
-                submission_error = Some(format!(
-                    "The dedicated copy device could not wait for host sampling: {error}; the native graphics device must be restarted"
+                return Ok(SharedTextureImportSubmission::failed_sampling_wait(
+                    &self.shared_texture_copy_telemetry,
+                    error,
                 ));
             }
         }
-        let mut copy_value = dedicated.next_copy_value;
-        let mut copy_command_end_us = None;
-        let mut completion_marker_end_us = None;
-        let mut submission_us = 0;
-        if submission_error.is_none() {
-            let gpu_copy_sample = match dedicated.gpu_timing.as_mut() {
-                Some(timing) => timing.begin(&dedicated.context),
-                None => None,
-            };
-            if let Some(base_slot) = base_slot {
-                dedicated.context.CopyResource(
-                    &dedicated.ring[slot_index].copy_texture,
-                    &dedicated.ring[base_slot].copy_texture,
-                );
-            }
-            dedicated.context.CopySubresourceRegion(
-                &dedicated.ring[slot_index].copy_texture,
-                0,
-                copy_x - presentation_x,
-                copy_y - presentation_y,
-                0,
-                &texture,
-                0,
-                Some(&D3D11_BOX {
-                    left: copy_x,
-                    top: copy_y,
-                    front: 0,
-                    right: copy_x + copy_width,
-                    bottom: copy_y + copy_height,
-                    back: 1,
-                }),
+        let gpu_copy_sample = match dedicated.gpu_timing.as_mut() {
+            Some(timing) => timing.begin(&dedicated.context),
+            None => None,
+        };
+        if let Some(base_slot) = base_slot {
+            dedicated.context.CopyResource(
+                &ring[slot_index].copy_texture,
+                &ring[base_slot].copy_texture,
             );
-            copy_command_end_us = Some(shared_texture_copy_micros(copy_submitted_at.elapsed()));
-            if let Some(timing) = dedicated.gpu_timing.as_mut() {
-                timing.end(&dedicated.context, gpu_copy_sample);
-            }
-            dedicated.next_copy_value = dedicated.next_copy_value.saturating_add(1);
-            copy_value = dedicated.next_copy_value;
-            if let Err(error) = dedicated.context4.Signal(&dedicated.copy_fence, copy_value) {
+        }
+        dedicated.context.CopySubresourceRegion(
+            &ring[slot_index].copy_texture,
+            0,
+            copy_x - presentation_x,
+            copy_y - presentation_y,
+            0,
+            &texture,
+            0,
+            Some(&D3D11_BOX {
+                left: copy_x,
+                top: copy_y,
+                front: 0,
+                right: copy_x + copy_width,
+                bottom: copy_y + copy_height,
+                back: 1,
+            }),
+        );
+        let copy_command_end_us = Some(shared_texture_copy_micros(copy_submitted_at.elapsed()));
+        if let Some(timing) = dedicated.gpu_timing.as_mut() {
+            timing.end(&dedicated.context, gpu_copy_sample);
+        }
+        dedicated.next_copy_value = dedicated.next_copy_value.saturating_add(1);
+        let copy_value = dedicated.next_copy_value;
+        let submission_error = dedicated
+            .context4
+            .Signal(&dedicated.copy_fence, copy_value)
+            .err()
+            .map(|error| {
                 self.shared_texture_copy_telemetry
                     .submission_failure_count
                     .fetch_add(1, Ordering::Release);
-                submission_error.get_or_insert(format!(
+                format!(
                     "ID3D11DeviceContext4::Signal for the dedicated shared texture copy failed after submission: {error}; the native graphics device must be restarted"
-                ));
-            }
-            completion_marker_end_us =
-                Some(shared_texture_copy_micros(copy_submitted_at.elapsed()));
-            dedicated.context.Flush();
-            submission_us = shared_texture_copy_micros(copy_submitted_at.elapsed());
-        }
-        if submission_error.is_none() {
-            dedicated.pending = Some((slot_index, copy_value));
-            dedicated.newest = Some(slot_index);
-        }
+                )
+            });
+        let completion_marker_end_us =
+            Some(shared_texture_copy_micros(copy_submitted_at.elapsed()));
+        dedicated.context.Flush();
+        let submission_us = shared_texture_copy_micros(copy_submitted_at.elapsed());
         let copy_wait = SharedTextureCopyWaitHandle {
             device: dedicated.device.clone(),
             host_device: Some(self.device.clone()),
@@ -3030,11 +3138,23 @@ impl WindowsD3d11Renderer {
             telemetry: Arc::clone(&self.shared_texture_copy_telemetry),
             submission_error,
         };
-        if ring_recreated {
+        if copy_wait.submission_error.is_some() {
+            return Ok(SharedTextureImportSubmission::Accepted(Some(copy_wait)));
+        }
+        if let Some(ring) = replacement_ring {
+            dedicated.ring = ring;
+            dedicated.ring_width = presentation_width;
+            dedicated.ring_height = presentation_height;
+            dedicated.ring_format = desc.Format;
+            dedicated.next_ring_index = (slot_index + 1) % dedicated.ring.len();
+            dedicated.pressure_flushed = false;
+            dedicated.displayed = None;
             self.texture_adapter_luid = shared_resource_adapter_luid(handle);
             self.shared_texture_storage_recreate_count =
                 self.shared_texture_storage_recreate_count.saturating_add(1);
         }
+        dedicated.pending = Some((slot_index, copy_value));
+        dedicated.newest = Some(slot_index);
         if full_copy {
             self.shared_texture_full_copy_count =
                 self.shared_texture_full_copy_count.saturating_add(1);
@@ -3044,6 +3164,7 @@ impl WindowsD3d11Renderer {
         }
         self.dedicated_copy_count = self.dedicated_copy_count.saturating_add(1);
         self.source_texture = None;
+        self.host_copy_spare = None;
         self.source_mode = Some(SourceMode::SharedTexture);
         self.source_width = presentation_width;
         self.source_height = presentation_height;
@@ -3110,6 +3231,7 @@ impl WindowsD3d11Renderer {
         self.render_target = None;
         self.source_view = None;
         self.source_texture = None;
+        self.host_copy_spare = None;
         self.swap_chain = None;
         if !self.frame_latency_waitable_object.is_invalid() {
             let _ = CloseHandle(self.frame_latency_waitable_object);
@@ -4953,7 +5075,44 @@ fn intersect_rect(
     let top = first.1.max(second.1);
     let right = (first.0 + first.2).min(second.0 + second.2);
     let bottom = (first.1 + first.3).min(second.1 + second.3);
-    (right > left && bottom > top).then_some((left, top, right - left, bottom - top))
+    (right > left && bottom > top).then(|| (left, top, right - left, bottom - top))
+}
+
+#[cfg(test)]
+mod shared_texture_damage_tests {
+    use super::intersect_rect;
+
+    #[test]
+    fn disjoint_and_abutting_damage_skips_copy() {
+        let viewport = (18, 12, 320, 200);
+        for damage in [
+            (0, 20, 8, 8),
+            (24, 1, 8, 8),
+            (340, 20, 8, 8),
+            (24, 213, 8, 8),
+            (10, 18, 8, 8),
+            (18, 4, 8, 8),
+            (338, 12, 8, 8),
+            (18, 212, 8, 8),
+        ] {
+            assert_eq!(intersect_rect(damage, viewport), None);
+            assert_eq!(intersect_rect(viewport, damage), None);
+        }
+    }
+
+    #[test]
+    fn partial_damage_clips_to_one_visible_pixel_at_either_corner() {
+        let viewport = (18, 12, 320, 200);
+        assert_eq!(
+            intersect_rect((11, 5, 8, 8), viewport),
+            Some((18, 12, 1, 1))
+        );
+        assert_eq!(
+            intersect_rect((337, 211, 8, 8), viewport),
+            Some((337, 211, 1, 1))
+        );
+        assert_eq!(intersect_rect(viewport, viewport), Some(viewport));
+    }
 }
 
 #[cfg(test)]
@@ -5071,6 +5230,7 @@ mod shared_texture_copy_first_failure_tests {
         current_diagnostics.dispatch_us = 2_001_000;
         let error = SharedTextureCopyWaitError {
             message: "later queued timeout".to_owned(),
+            producer_release_safe: false,
             copy_diagnostics: Some(Box::new(current_diagnostics)),
             first_failure: None,
         }
@@ -5146,9 +5306,48 @@ mod hardware_window_tests;
 mod dedicated_copy_device_tests {
     use super::{
         copy_wait_device_removed_error, dedicated_copy_device_removed_error, is_device_lost_error,
-        present_submitted_frame, stalled_shared_texture_copy_error, DXGI_ERROR_WAS_STILL_DRAWING,
+        present_submitted_frame, stalled_shared_texture_copy_error, SharedTextureCopyTelemetry,
+        SharedTextureCopyWaitError, SharedTextureImportSubmission, DXGI_ERROR_WAS_STILL_DRAWING,
         DXGI_STATUS_OCCLUDED,
     };
+    use crate::native_overlay_shared_texture_copy_result;
+    use std::sync::atomic::Ordering;
+
+    #[test]
+    fn a_failed_sampling_wait_rejects_the_frame_before_reading_the_producer() {
+        let telemetry = SharedTextureCopyTelemetry::default();
+        let submission = SharedTextureImportSubmission::failed_sampling_wait(
+            &telemetry,
+            windows::core::Error::from(DXGI_ERROR_DEVICE_REMOVED),
+        );
+        assert!(!submission.updated_frame());
+        assert_eq!(
+            telemetry.submission_failure_count.load(Ordering::Acquire),
+            1
+        );
+        assert_eq!(telemetry.terminal_failure_count.load(Ordering::Acquire), 1);
+        assert_eq!(telemetry.completed_count.load(Ordering::Acquire), 0);
+        let first = telemetry.first_failure().expect("sampling failure");
+        assert!(first.message.contains("could not wait for host sampling"));
+        let result = native_overlay_shared_texture_copy_result(submission.wait());
+        assert_eq!(result["error"], first.message);
+        assert_eq!(result["producerReleaseSafe"], true);
+        assert!(result.get("accepted").is_none());
+    }
+
+    #[test]
+    fn a_failed_completion_after_submission_never_releases_the_producer() {
+        let telemetry = SharedTextureCopyTelemetry::default();
+        let message = "Signal failed after submission";
+        telemetry.record_terminal_failure(message);
+        let error =
+            SharedTextureCopyWaitError::from(message.to_owned()).with_first_failure(&telemetry);
+        let result = native_overlay_shared_texture_copy_result(Err(error));
+        assert_eq!(result["error"], message);
+        assert_eq!(result["firstFailure"]["message"], message);
+        assert_eq!(result["producerReleaseSafe"], false);
+        assert!(result.get("accepted").is_none());
+    }
 
     #[test]
     fn a_copy_wait_reports_host_device_removal_without_a_fence_sentinel() {
@@ -5627,6 +5826,9 @@ mod tests {
         ));
         assert!(!is_shared_texture_adapter_open_error(
             "Electron shared texture is 1x1, expected 1280x720"
+        ));
+        assert!(!is_shared_texture_adapter_open_error(
+            "ID3D11DeviceContext::GetData for shared texture copy failed: 0x887A0005"
         ));
     }
 
