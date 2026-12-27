@@ -19,6 +19,13 @@ Keep releases for continuous holds across a stale disconnect poll.
 See the [copy contract](windows-copy-completion.md#failed-imports) and
 [Steam Input guidance](../steam-input.md). The API shape is unchanged.
 
+Build with npm 12.2.3 and Node 22.22.2 on the minimum supported build
+line. The new build dependencies require newer Node than the old 22.13
+runner. The resolver uses [checked-in tarballs](../../vendor/glob-hardening.md#selection-and-verification)
+with the same bytes and integrity checks. Keep runtime Node 18+ coverage.
+A clean local install passed host, JS, native and package checks on macOS.
+Verify a clean build on each CI target before packaging for live tests.
+
 [CI 50743357284](https://github.com/jstroh/steam-bridge/actions/runs/50743357284)
 at `c98ccef` passed the Windows delayed-fence test, including event query
 reuse. Windows reported 130 passed and 14 ignored. The separate npm check

@@ -40,10 +40,12 @@ Start from a clean, synchronized `main` checkout. Confirm that the package
 version in `packages/steam-bridge/package.json` is the intended version and that
 the corresponding `v<version>` tag does not already exist.
 
-Use the repository's pinned npm 11.21.3 with Node 22.13 or newer. CI bootstraps
-that exact build-tool version before installation/audit; npm10 can select
-incompatible replacement majors. Runtime Node18 support is separate and
-unchanged. Run the normal repository gates:
+Use npm 12.2.3 with the [supported build Node versions](CONTRIBUTING.md).
+CI verifies the npm pin before installation. Keep `vendor/archives` in the
+checkout and use `npm ci --engine-strict` with the committed lockfile. Only
+the reviewed Electron installer script is allowed during development
+installation. The publisher installs with scripts disabled. The published
+package continues to support Node 18+. Run the normal repository gates.
 
 ```sh
 npm run check:build-npm

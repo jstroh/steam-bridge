@@ -117,7 +117,7 @@ function readArtifactsDirectoryArg(args) {
     return args[0].slice("--artifacts-dir=".length) || undefined;
   }
 
-  // npm 10.9.2, bundled with the pinned Node 22.13.0 release runner, consumes
+  // npm 10.9.2, bundled with the earlier Node 22.13.0 release runner, consumes
   // the unknown option when forwarding `npm run ... -- --artifacts-dir dir`
   // but leaves its value as the sole positional argument. Accept only that
   // exact unambiguous shape; internal callers use the explicit flag directly.

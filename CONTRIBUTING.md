@@ -18,20 +18,19 @@ Read [AGENTS.md](AGENTS.md) for repository boundaries and
 or live experiments. Never commit SDK files, private runtime inputs, or raw
 player evidence.
 
-Use Node.js 22.13 or newer and the pinned npm 11.21.3 for repository development.
+Use the pinned npm 12.2.3 with Node.js 22.22.2+ on 22.x, 24.15.0+ on
+24.x, or 26+. These are build requirements for npm and the N-API CLI.
 TypeScript 7 builds the package. The native binding manifest reads syntax and
 parse diagnostics through the TypeScript 6 compatibility API.
-Run `npm run check:build-npm` before installation/build checks. npm10's resolver
-can select incompatible majors for the reviewed build-only replacements; a
-clean audit alone does not prove correct selection. CI installs and verifies
-the pinned build npm explicitly. The published package
-keeps a lower runtime engine where possible, but the current Electron and
-N-API tooling expect modern Node during install/build. CI builds with the exact
-22.13 development floor and separately installs the packed package under the
-supported Node 18, 20, 22, and 24 runtime lines.
+Keep the [reviewed archives](vendor/glob-hardening.md#selection-and-verification)
+in the checkout. Run `npm run check:build-npm` before installing. Older
+resolvers can select incompatible majors or resolve an archive against a
+nested caller. CI builds with Node.js 22.22.2 and separately installs the
+packed package under the supported Node 18, 20, 22, and 24 runtime lines.
 
 ```sh
-npm install
+npm run check:build-npm
+npm ci --engine-strict
 npm run native:build
 npm run build
 ```
@@ -303,7 +302,7 @@ After the relationship is verified, revoke the first-publish token by its ID
 from `npm token list --json`, verify that it is absent, and keep both
 `NPM_TOKEN` and `NODE_AUTH_TOKEN` out of `publish.yml` and the GitHub
 environment. Trusted publishing requires npm `11.5.1` or newer and Node
-`22.14.0` or newer; the workflow uses Node 24 and npm 11.15 or newer. npm
+`22.14.0` or newer. The workflow uses Node 24 and npm 12.2.3. npm
 documents [the trusted-publisher bootstrap constraint](https://docs.npmjs.com/cli/v11/commands/npm-trust/),
 [trusted publishing](https://docs.npmjs.com/trusted-publishers/), and
 [provenance requirements](https://docs.npmjs.com/generating-provenance-statements/).

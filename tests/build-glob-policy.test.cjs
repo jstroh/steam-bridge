@@ -13,44 +13,50 @@ const provenance = require("../vendor/glob-hardening-provenance.json");
 test("build-tool pins retain exact archives, enforce the resolver and leave runtime support unchanged", () => {
   const root = require("../package.json");
   const lock = require("../package-lock.json");
-  assert.equal(root.packageManager, "npm@11.21.3");
-  assert.equal(root.engines.npm, ">=11.21.3 <12");
+  assert.equal(root.packageManager, "npm@12.2.3");
+  assert.deepEqual(root.engines, { node: "^22.22.2 || ^24.15.0 || >=26.0.0", npm: "12.2.3" });
+  assert.deepEqual(lock.packages[""].engines, root.engines);
   assert.equal(require("../packages/steam-bridge/package.json").engines.node, ">=18");
-  let foundation;
+  assert.deepEqual(root.allowScripts, { "electron-winstaller@5.4.0": true });
+  const scripts = Object.entries(lock.packages).filter(([, pkg]) => pkg.hasInstallScript);
+  assert.deepEqual(scripts.map(([key, pkg]) => [key, pkg.version]), [["node_modules/electron-winstaller", "5.4.0"]]);
   for (const pin of provenance.packages) {
     const name = `steam-bridge-build-${pin.directory}`;
-    const url = root.devDependencies[name];
-    const match = /^https:\/\/raw\.githubusercontent\.com\/jstroh\/steam-bridge\/([a-f0-9]{40})\/(vendor\/archives\/[^/]+\.tgz)$/.exec(url);
-    assert.ok(match, url);
-    foundation ??= match[1];
-    assert.equal(match[1], foundation);
-    assert.equal(match[2], pin.archive.path);
-    const records = Object.values(lock.packages).filter(entry => entry.name === name || entry.resolved === url);
-    assert.ok(records.length > 0, name);
-    for (const record of records) {
-      assert.equal(record.dev, true);
-      assert.equal(record.resolved, url);
-      assert.equal(record.integrity, pin.archive.integrity);
+    const direct = `node_modules/${name}`;
+    const resolved = `file:${pin.archive.path}`;
+    assert.equal(root.devDependencies[name], `file:./${pin.archive.path}`);
+    assert.equal(lock.packages[""].devDependencies[name], root.devDependencies[name]);
+    assert.ok(lock.packages[direct], name);
+    for (const [key, record] of Object.entries(lock.packages)) {
+      if (key !== direct && record.name !== name && record.resolved !== resolved) continue;
+      assert.equal(record.dev, true, key);
+      assert.equal(record.resolved, resolved, key);
+      assert.equal(record.integrity, pin.archive.integrity, key);
     }
   }
   for (const file of ["ci.yml", "release.yml"]) {
     const workflow = fs.readFileSync(path.join(__dirname, "../.github/workflows", file), "utf8");
-    assert.equal((workflow.match(/npm install --global npm@11\.21\.3 --ignore-scripts/g) || []).length, file === "ci.yml" ? 3 : 2);
+    assert.equal((workflow.match(/node-version: 22\.22\.2$/gm) || []).length, file === "ci.yml" ? 3 : 2);
+    assert.equal((workflow.match(/npm ci --engine-strict$/gm) || []).length, 2);
+    assert.equal((workflow.match(/npm install --global npm@12\.2\.3 --ignore-scripts/g) || []).length, file === "ci.yml" ? 3 : 2);
     assert.equal((workflow.match(/npm run check:build-npm/g) || []).length, file === "ci.yml" ? 3 : 2);
   }
   const publish = fs.readFileSync(path.join(__dirname, "../.github/workflows/publish.yml"), "utf8");
-  assert.ok(publish.indexOf("Verify exact tooling and candidate epochs") < publish.indexOf("npm install --global npm@11.21.3 --ignore-scripts"));
-  assert.ok(publish.indexOf("npm run check:build-npm") < publish.indexOf("npm ci --ignore-scripts"));
+  const verify = publish.indexOf("Verify exact tooling and candidate epochs");
+  const install = publish.indexOf("npm install --global npm@12.2.3 --ignore-scripts");
+  const check = publish.indexOf("npm run check:build-npm");
+  const ci = publish.indexOf("npm ci --ignore-scripts --engine-strict");
+  assert.ok(verify >= 0 && verify < install && install < check && check < ci);
   const rootTemp = fs.mkdtempSync(path.join(os.tmpdir(), "bridge-build-npm-"));
   try {
     const cli = path.join(rootTemp, "version.cjs");
-    for (const version of ["10.9.9", "11.17.0", "11.21.3", "12.2.3"]) {
+    for (const version of ["10.9.9", "11.21.3", "12.2.2", "12.2.3", "12.2.4"]) {
       fs.writeFileSync(cli, `process.stdout.write(${JSON.stringify(version)});`);
       const result = spawnSync(process.execPath, [path.join(__dirname, "../scripts/assert-build-npm.cjs")], {
         encoding: "utf8", env: { ...process.env, npm_execpath: cli }, timeout: 10000
       });
-      assert.equal(result.status === 0, version === "11.21.3");
-      if (version !== "11.21.3") assert.match(result.stderr, /Build npm 11\.21\.3 is required/);
+      assert.equal(result.status === 0, version === "12.2.3");
+      if (version !== "12.2.3") assert.match(result.stderr, /Build npm 12\.2\.3 is required/);
     }
   } finally {
     fs.rmSync(rootTemp, { recursive: true });
@@ -114,9 +120,8 @@ test("build adapters match their source, immutable archives and installed caller
     const filename = `${name}-1.0.0.tgz`;
     const source = path.join(__dirname, "../vendor", directory);
     const file = path.join(__dirname, "../vendor/archives", filename);
-    const url = root.devDependencies[name];
-    assert.match(url, /^https:\/\/raw\.githubusercontent\.com\/jstroh\/steam-bridge\/[a-f0-9]{40}\/vendor\/archives\//);
-    assert.equal(new URL(url).pathname.split("/").pop(), filename);
+    const resolved = `file:vendor/archives/${filename}`;
+    assert.equal(root.devDependencies[name], `file:./vendor/archives/${filename}`);
     const integrity = "sha512-" + createHash("sha512").update(fs.readFileSync(file)).digest("base64");
     const archived = [];
     tar.listSync({ file, strict: true, onEntry(entry) {
@@ -131,7 +136,7 @@ test("build adapters match their source, immutable archives and installed caller
       const key = path.relative(path.join(__dirname, ".."), installed).replace(/\\/g, "/");
       const record = lock.packages[key];
       assert.equal(record.dev, true, key);
-      assert.equal(record.resolved, url);
+      assert.equal(record.resolved, resolved);
       assert.equal(record.integrity, integrity);
       for (const entry of ["index.cjs", "package.json"]) {
         assert.deepEqual(fs.readFileSync(path.join(installed, entry)), fs.readFileSync(path.join(source, entry)));

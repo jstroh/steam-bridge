@@ -29,7 +29,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 22.13.0
+          node-version: 22.22.2
           cache: npm
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
         with:
@@ -40,9 +40,9 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y patchelf
       - run: node scripts/assert-supported-targets.cjs
       - name: Use tested build npm
-        run: npm install --global npm@11.21.3 --ignore-scripts
+        run: npm install --global npm@12.2.3 --ignore-scripts
       - run: npm run check:build-npm
-      - run: npm ci
+      - run: npm ci --engine-strict
       - name: Run full test gate
         run: npm test
       - run: npm run build
@@ -283,16 +283,16 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 22.13.0
+          node-version: 22.22.2
           cache: npm
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: steam-bridge-*
           path: release-artifacts
       - name: Use tested build npm
-        run: npm install --global npm@11.21.3 --ignore-scripts
+        run: npm install --global npm@12.2.3 --ignore-scripts
       - run: npm run check:build-npm
-      - run: npm ci
+      - run: npm ci --engine-strict
       - run: npm run check:electron
       - run: node scripts/assemble-release-artifacts.cjs --artifacts-dir release-artifacts
       - name: Download exact Windows PDB

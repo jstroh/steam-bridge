@@ -2,7 +2,7 @@
   "name": "steam-bridge-monorepo",
   "private": true,
   "version": "0.4.21",
-  "packageManager": "npm@11.21.3",
+  "packageManager": "npm@12.2.3",
   "workspaces": [
     "packages/*",
     "examples/*"
@@ -78,13 +78,13 @@
     "semver@7": "7.8.6"
   },
   "devDependencies": {
-    "steam-bridge-build-glob-compat": "https://raw.githubusercontent.com/jstroh/steam-bridge/6e1d5b8e004548bb51c7ad2f4c01d9306c8cc2e3/vendor/archives/steam-bridge-build-glob-compat-1.0.0.tgz",
-    "steam-bridge-build-gyp-tar": "https://raw.githubusercontent.com/jstroh/steam-bridge/6e1d5b8e004548bb51c7ad2f4c01d9306c8cc2e3/vendor/archives/steam-bridge-build-gyp-tar-1.0.0.tgz",
-    "steam-bridge-build-glob13": "https://raw.githubusercontent.com/jstroh/steam-bridge/31957a9db6135bd09abb811550fbb7ebbae3d22a/vendor/archives/steam-bridge-build-glob13-13.0.6-steam-bridge.1.tgz",
-    "steam-bridge-build-minimatch3": "https://raw.githubusercontent.com/jstroh/steam-bridge/31957a9db6135bd09abb811550fbb7ebbae3d22a/vendor/archives/steam-bridge-build-minimatch3-3.1.5-steam-bridge.1.tgz",
-    "steam-bridge-build-minimatch5": "https://raw.githubusercontent.com/jstroh/steam-bridge/31957a9db6135bd09abb811550fbb7ebbae3d22a/vendor/archives/steam-bridge-build-minimatch5-5.1.9-steam-bridge.1.tgz",
-    "steam-bridge-build-minimatch9": "https://raw.githubusercontent.com/jstroh/steam-bridge/31957a9db6135bd09abb811550fbb7ebbae3d22a/vendor/archives/steam-bridge-build-minimatch9-9.0.9-steam-bridge.1.tgz",
-    "steam-bridge-build-minimatch10": "https://raw.githubusercontent.com/jstroh/steam-bridge/31957a9db6135bd09abb811550fbb7ebbae3d22a/vendor/archives/steam-bridge-build-minimatch10-10.2.6-steam-bridge.1.tgz",
+    "steam-bridge-build-glob-compat": "file:./vendor/archives/steam-bridge-build-glob-compat-1.0.0.tgz",
+    "steam-bridge-build-gyp-tar": "file:./vendor/archives/steam-bridge-build-gyp-tar-1.0.0.tgz",
+    "steam-bridge-build-glob13": "file:./vendor/archives/steam-bridge-build-glob13-13.0.6-steam-bridge.1.tgz",
+    "steam-bridge-build-minimatch3": "file:./vendor/archives/steam-bridge-build-minimatch3-3.1.5-steam-bridge.1.tgz",
+    "steam-bridge-build-minimatch5": "file:./vendor/archives/steam-bridge-build-minimatch5-5.1.9-steam-bridge.1.tgz",
+    "steam-bridge-build-minimatch9": "file:./vendor/archives/steam-bridge-build-minimatch9-9.0.9-steam-bridge.1.tgz",
+    "steam-bridge-build-minimatch10": "file:./vendor/archives/steam-bridge-build-minimatch10-10.2.6-steam-bridge.1.tgz",
     "@electron/asar": "4.3.4",
     "@electron/packager": "^20.3.1",
     "@emnapi/runtime": "1.11.3",
@@ -99,7 +99,10 @@
     "typescript": "7.1.2"
   },
   "engines": {
-    "node": ">=22.13",
-    "npm": ">=11.21.3 <12"
+    "node": "^22.22.2 || ^24.15.0 || >=26.0.0",
+    "npm": "12.2.3"
+  },
+  "allowScripts": {
+    "electron-winstaller@5.4.0": true
   }
 }

@@ -9,8 +9,8 @@ process owns each Steam feature. For a first native-load check, run the
 ## Prerequisites
 
 - A [supported OS and architecture](../README.md#platform-targets).
-- Node.js 18+ to consume the package. Repository development uses Node.js 22.13+
-  and Rust; see [Contributing](../CONTRIBUTING.md).
+- Node.js 18+ to consume the package. Repository builds use Rust and a
+  [newer Node.js toolchain](../CONTRIBUTING.md).
 - Steam running and signed in under the same desktop user as your application.
 - Your game's App ID and an account entitled to use it. Public examples use
   Valve's SpaceWar App ID `480`.

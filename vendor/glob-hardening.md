@@ -73,12 +73,17 @@ use the modern APIs directly.
 
 ## Selection and verification
 
-The root build tooling selects immutable retained archives using matching-major
-overrides. The archives contain exactly the reviewed source inventories.
-Portable SHA-pinned GitHub archive URLs avoid npm resolving local directory
-overrides relative to nested callers. Lockfile integrity adds a second byte
-binding; no mutable branch URL, private absolute path, audit exception, reduced
-threshold or production-only audit substitutes for the full security gate.
+The build uses the checked-in tarballs under `vendor/archives`. Each root
+`file:./vendor/archives/…tgz` dependency supplies the matching-major overrides.
+Keep the full checkout together. npm 12.2.3 resolves these archives from the
+root using the committed lockfile, without enabling remote URL dependencies.
+Directory links and older locks can cause npm to look for an archive under
+a nested caller. Use `npm ci --engine-strict` to check a clean install.
+
+Each lock record retains the archive's SHA-512 integrity. Tests compare all
+source bytes, archive contents, installed copies and caller resolution.
+The package allows the `electron-winstaller@5.4.0` install script to select
+the host's 7-Zip files. The full audit gate remains in place.
 
 To reproduce an archive from reviewed source, use `npm pack ./vendor/<directory>
 --ignore-scripts --pack-destination <temporary-directory>`. Compare its complete
