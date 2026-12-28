@@ -34,16 +34,21 @@ test("build-tool pins retain exact archives, enforce the resolver and leave runt
       assert.equal(record.integrity, pin.archive.integrity, key);
     }
   }
+  const action = fs.readFileSync(path.join(__dirname, "../.github/actions/setup-build-npm/action.yml"), "utf8");
+  assert.ok(action.includes('npm install --prefix "$RUNNER_TEMP/bridge-npm" --ignore-scripts --no-save --no-audit --no-fund npm@12.2.3'));
+  assert.ok(action.includes('join(process.env.RUNNER_TEMP, "bridge-npm", "node_modules", ".bin")'));
+  assert.ok(action.includes('>> "$GITHUB_PATH"'));
+  const setup = "uses: ./.github/actions/setup-build-npm";
   for (const file of ["ci.yml", "release.yml"]) {
     const workflow = fs.readFileSync(path.join(__dirname, "../.github/workflows", file), "utf8");
     assert.equal((workflow.match(/node-version: 22\.22\.2$/gm) || []).length, file === "ci.yml" ? 3 : 2);
     assert.equal((workflow.match(/npm ci --engine-strict$/gm) || []).length, 2);
-    assert.equal((workflow.match(/npm install --global npm@12\.2\.3 --ignore-scripts/g) || []).length, file === "ci.yml" ? 3 : 2);
+    assert.equal(workflow.split(setup).length - 1, file === "ci.yml" ? 3 : 2);
     assert.equal((workflow.match(/npm run check:build-npm/g) || []).length, file === "ci.yml" ? 3 : 2);
   }
   const publish = fs.readFileSync(path.join(__dirname, "../.github/workflows/publish.yml"), "utf8");
   const verify = publish.indexOf("Verify exact tooling and candidate epochs");
-  const install = publish.indexOf("npm install --global npm@12.2.3 --ignore-scripts");
+  const install = publish.indexOf(setup);
   const check = publish.indexOf("npm run check:build-npm");
   const ci = publish.indexOf("npm ci --ignore-scripts --engine-strict");
   assert.ok(verify >= 0 && verify < install && install < check && check < ci);

@@ -12,7 +12,7 @@ Standing architecture decisions live in the
 
 ## Active goal
 
-Prepare 0.4.21 locally from `3372082`. Preserve pending and visible frames
+Prepare 0.4.21 from `3372082`. Preserve pending and visible frames
 on rejected imports, report whether the producer can safely release each
 failed copy and keep controller and focus changes from generating actions.
 Keep releases for continuous holds across a stale disconnect poll.
@@ -27,6 +27,14 @@ The December 28 refresh pins tar and its build alias at 8.2.3 and locks
 Tokio at 1.55.1. A clean macOS install passed the host, JS, native, API
 and package checks. The three Windows host cases still require Windows.
 Verify a clean build on each CI target before packaging for live tests.
+
+[CI 52368473918](https://github.com/jstroh/steam-bridge/actions/runs/52368473918)
+at `7ad2e1f` failed on Linux and macOS during the global npm upgrade.
+The running npm could no longer load `promise-retry`. Install the pinned
+tool in a separate [runner directory](../../.github/actions/setup-build-npm/action.yml)
+for CI, release and publication. On macOS the action selected npm and npx
+12.2.3 while retaining the original npm 10.9.7. Require successful CI on
+the corrected commit before tagging.
 
 The [Windows symbol verifier](../../scripts/verify-windows-native-symbols.cjs)
 now uses the installed Sentry CLI 4 entry point and checks JSON for one

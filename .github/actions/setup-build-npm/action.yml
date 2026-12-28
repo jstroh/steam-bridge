@@ -1,0 +1,9 @@
+name: Set up build npm
+description: Install the pinned npm separately from the running Node distribution
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        npm install --prefix "$RUNNER_TEMP/bridge-npm" --ignore-scripts --no-save --no-audit --no-fund npm@12.2.3
+        node -p 'require("node:path").join(process.env.RUNNER_TEMP, "bridge-npm", "node_modules", ".bin")' >> "$GITHUB_PATH"

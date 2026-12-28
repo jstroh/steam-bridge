@@ -89,9 +89,10 @@ jobs:
         run: |
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           node scripts/verify-publish-epochs.cjs > publish-epoch-proof.json
+      - name: Use tested build npm
+        uses: ./.github/actions/setup-build-npm
       - name: Install release tooling
         run: |
-          npm install --global npm@12.2.3 --ignore-scripts
           npm run check:build-npm
           npm ci --ignore-scripts --engine-strict
       - name: Download exact audited candidate

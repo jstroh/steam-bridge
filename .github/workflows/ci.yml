@@ -20,7 +20,7 @@ jobs:
           node-version: 22.22.2
           cache: npm
       - name: Use tested build npm
-        run: npm install --global npm@12.2.3 --ignore-scripts
+        uses: ./.github/actions/setup-build-npm
       - run: npm run check:build-npm
       - run: npm audit --package-lock-only --audit-level=moderate
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
@@ -79,7 +79,7 @@ jobs:
         run: test "$(uname -m)" = arm64
       - run: node scripts/assert-supported-targets.cjs
       - name: Use tested build npm
-        run: npm install --global npm@12.2.3 --ignore-scripts
+        uses: ./.github/actions/setup-build-npm
       - run: npm run check:build-npm
       - run: npm ci --engine-strict
       - run: npm test
@@ -101,7 +101,7 @@ jobs:
           node-version: 22.22.2
           cache: npm
       - name: Use tested build npm
-        run: npm install --global npm@12.2.3 --ignore-scripts
+        uses: ./.github/actions/setup-build-npm
       - run: npm run check:build-npm
       - run: npm ci --engine-strict
       - if: github.ref_type != 'tag'
