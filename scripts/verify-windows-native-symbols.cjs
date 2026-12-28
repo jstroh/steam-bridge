@@ -4,25 +4,32 @@ const path = require("node:path");
 const { spawnSync } = require("node:child_process");
 
 const repoRoot = path.resolve(__dirname, "..");
+const cliDirectory = path.join(repoRoot, "node_modules", "@sentry", "cli");
+const cliPackage = JSON.parse(fs.readFileSync(path.join(cliDirectory, "package.json"), "utf8"));
+const sentryCli = path.resolve(cliDirectory, cliPackage.bin.sentry);
 
 if (process.argv.includes("--self-test")) {
-  assert.equal(
-    parseDebugId("Debug Info File Check\n  > Debug ID: e3e78d87-2bfc-44a6-83bb-53658b54d40b-1\n"),
-    "e3e78d87-2bfc-44a6-83bb-53658b54d40b-1"
-  );
-  assert.throws(() => parseDebugId("Debug Info File Check\n"), /does not contain exactly one debug ID/);
-  assert.throws(
-    () => parseDebugId("Debug ID: aaa-1\nDebug ID: bbb-1\n"),
-    /does not contain exactly one debug ID/
-  );
+  assert.ok(fs.statSync(sentryCli).isFile());
+  const debugId = "e3e78d87-2bfc-44a6-83bb-53658b54d40b-1";
+  const object = { debugId: debugId.toUpperCase(), arch: "x86_64", fileFormat: "pe" };
+  const report = (objects, usable = true) => JSON.stringify({ objects, usable });
+  assert.equal(parseDebugId(report([object]), "pe"), debugId);
+  assert.equal(parseDebugId(report([{ ...object, fileFormat: "pdb" }]), "pdb"), debugId);
+  assert.throws(() => parseDebugId(report([]), "pe"), /exactly one/);
+  assert.throws(() => parseDebugId(report([object, object]), "pe"), /exactly one/);
+  assert.throws(() => parseDebugId(report([object], false), "pe"), /usable/);
+  assert.throws(() => parseDebugId(report([object]), "pdb"), /format/);
+  assert.throws(() => parseDebugId(report([{ ...object, arch: "arm64" }]), "pe"), /architecture/);
+  assert.throws(() => parseDebugId(report([{ ...object, debugId: "" }]), "pe"), /debug ID/);
+  assert.throws(() => parseDebugId(report([{ ...object, debugId: "00000000-0000-0000-0000-000000000000-1" }]), "pe"), /debug ID/);
   console.log("Windows native symbol verifier self-test passed.");
   process.exit(0);
 }
 
 const addonPath = requiredPath("--addon");
 const pdbPath = requiredPath("--pdb");
-const addonDebugId = inspectDebugFile(addonPath);
-const pdbDebugId = inspectDebugFile(pdbPath);
+const addonDebugId = inspectDebugFile(addonPath, "pe");
+const pdbDebugId = inspectDebugFile(pdbPath, "pdb");
 
 assert.equal(
   pdbDebugId,
@@ -46,9 +53,8 @@ function requiredPath(name) {
   return resolved;
 }
 
-function inspectDebugFile(filePath) {
-  const sentryCli = path.join(repoRoot, "node_modules", "@sentry", "cli", "bin", "sentry-cli");
-  const result = spawnSync(process.execPath, [sentryCli, "debug-files", "check", filePath], {
+function inspectDebugFile(filePath, format) {
+  const result = spawnSync(process.execPath, [sentryCli, "debug-file", "check", "--json", filePath], {
     cwd: repoRoot,
     encoding: "utf8",
     shell: false
@@ -63,13 +69,17 @@ function inspectDebugFile(filePath) {
         .join("\n")
     );
   }
-  return parseDebugId(`${result.stdout || ""}\n${result.stderr || ""}`);
+  return parseDebugId(result.stdout, format);
 }
 
-function parseDebugId(output) {
-  const matches = [...output.matchAll(/\bDebug ID:\s*([^\s]+)/g)].map((match) => match[1].toLowerCase());
-  if (matches.length !== 1) {
-    throw new Error(`Debug file check does not contain exactly one debug ID: ${matches.length}.`);
-  }
-  return matches[0];
+function parseDebugId(output, format) {
+  const { usable, objects } = JSON.parse(output);
+  assert.equal(usable, true, "Debug file is not usable.");
+  assert.ok(Array.isArray(objects) && objects.length === 1, "Expected exactly one debug object.");
+  const { arch, fileFormat, debugId } = objects[0];
+  assert.equal(fileFormat, format, "Unexpected debug file format.");
+  assert.equal(arch, "x86_64", "Unexpected debug file architecture.");
+  assert.match(debugId, /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}(?:-[\da-f]{1,8})?$/i, "Invalid debug ID.");
+  assert.ok(!debugId.startsWith("00000000-0000-0000-0000-000000000000"), "Missing debug ID.");
+  return debugId.toLowerCase();
 }

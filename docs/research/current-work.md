@@ -28,6 +28,14 @@ Tokio at 1.55.1. A clean macOS install passed the host, JS, native, API
 and package checks. The three Windows host cases still require Windows.
 Verify a clean build on each CI target before packaging for live tests.
 
+The [Windows symbol verifier](../../scripts/verify-windows-native-symbols.cjs)
+now uses the installed Sentry CLI 4 entry point and checks JSON for one
+usable x64 PE and one usable x64 PDB with the same debug ID. On Node
+22.22.2 it matched the original pair from
+[0.4.20](https://github.com/jstroh/steam-bridge/actions/runs/46301299692).
+The parser and release policy checks passed. Retain and verify the new
+pair on the 0.4.21 tag. Manual branch runs skip Azure signing.
+
 [CI 50743357284](https://github.com/jstroh/steam-bridge/actions/runs/50743357284)
 at `c98ccef` passed the Windows delayed-fence test, including event query
 reuse. Windows reported 130 passed and 14 ignored. The separate npm check

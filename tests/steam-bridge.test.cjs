@@ -232,7 +232,7 @@ test("Public releases retain matching native symbols without consumer crash-serv
   for (const source of [workflow, publisher]) {
     assert.doesNotMatch(source, /SENTRY_AUTH_TOKEN|debug-files upload|--org\s|--project\s/u);
   }
-  assert.match(verifier, /\[sentryCli, "debug-files", "check", filePath\]/u);
+  assert.match(verifier, /\[sentryCli, "debug-file", "check", "--json", filePath\]/u);
   assert.doesNotMatch(verifier, /SENTRY_AUTH_TOKEN|"upload"/u);
 });
 
