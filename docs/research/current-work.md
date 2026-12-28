@@ -12,37 +12,33 @@ Standing architecture decisions live in the
 
 ## Active goal
 
-Prepare 0.4.21 from `3372082`. Preserve pending and visible frames
-on rejected imports, report whether the producer can safely release each
-failed copy and keep controller and focus changes from generating actions.
-Keep releases for continuous holds across a stale disconnect poll.
-See the [copy contract](windows-copy-completion.md#failed-imports) and
-[Steam Input guidance](../steam-input.md). The API shape is unchanged.
+Keep the signed [0.4.21](https://github.com/jstroh/steam-bridge/tree/v0.4.21)
+candidate at `1efb582` intact during hardware qualification. The
+[main checks](https://github.com/jstroh/steam-bridge/actions/runs/52378115141),
+[tag checks](https://github.com/jstroh/steam-bridge/actions/runs/52380537533)
+and [release build](https://github.com/jstroh/steam-bridge/actions/runs/52380537491)
+passed. The first release attempt never started its macOS job. The second
+produced the first signed Windows addon and the matching symbols. Verify
+that exact package for live tests. No npm publication yet.
 
-Build with npm 12.2.3 and Node 22.22.2 on the minimum supported build
-line. The new build dependencies require newer Node than the old 22.13
-runner. The resolver uses [checked-in tarballs](../../vendor/glob-hardening.md#selection-and-verification)
-with the same bytes and integrity checks. Keep runtime Node 18+ coverage.
-The December 28 refresh pins tar and its build alias at 8.2.3 and locks
-Tokio at 1.55.1. A clean macOS install passed the host, JS, native, API
-and package checks. The three Windows host cases still require Windows.
-Verify a clean build on each CI target before packaging for live tests.
+The [copy contract](windows-copy-completion.md#failed-imports) preserves
+pending and visible frames after rejected imports and reports whether a
+producer can release a failed copy. [Steam Input](../steam-input.md) keeps
+continuous holds across stale polls and avoids new actions on focus or
+controller changes. The signed build also uses the [isolated npm setup](../../.github/actions/setup-build-npm/action.yml)
+and [CLI 4 symbol checks](../../scripts/verify-windows-native-symbols.cjs).
 
-[CI 52368473918](https://github.com/jstroh/steam-bridge/actions/runs/52368473918)
-at `7ad2e1f` failed on Linux and macOS during the global npm upgrade.
-The running npm could no longer load `promise-retry`. Install the pinned
-tool in a separate [runner directory](../../.github/actions/setup-build-npm/action.yml)
-for CI, release and publication. On macOS the action selected npm and npx
-12.2.3 while retaining the original npm 10.9.7. Require successful CI on
-the corrected commit before tagging.
-
-The [Windows symbol verifier](../../scripts/verify-windows-native-symbols.cjs)
-now uses the installed Sentry CLI 4 entry point and checks JSON for one
-usable x64 PE and one usable x64 PDB with the same debug ID. On Node
-22.22.2 it matched the original pair from
-[0.4.20](https://github.com/jstroh/steam-bridge/actions/runs/46301299692).
-The parser and release policy checks passed. Retain and verify the new
-pair on the 0.4.21 tag. Manual branch runs skip Azure signing.
+For the next build, invoke the root TypeScript CLI by path in both
+workspace scripts. On a clean npm 12.2.3 macOS install, the shared
+`tsc` shim selected TypeScript 6.0.3 from the compiler API dependency
+instead of the pinned 7.1.2. Keep the version 6 API for
+[manifest generation](../../scripts/native-binding-manifest.cjs).
+On Node 22.22.2 the direct 7.1.2 build matched all 17 JavaScript files
+from the macOS 6.0.3 build byte for byte. Changes were limited to source
+maps and member order within object types in one declaration file.
+Typecheck, the package smoke test and the
+[build policy check](../../tests/build-glob-policy.test.cjs) passed.
+Keep this tooling change separate from 0.4.21.
 
 [CI 50743357284](https://github.com/jstroh/steam-bridge/actions/runs/50743357284)
 at `c98ccef` passed the Windows delayed-fence test, including event query
@@ -52,12 +48,6 @@ landed, [CI 50745772294](https://github.com/jstroh/steam-bridge/actions/runs/507
 exposed an empty Windows archive when path identifiers were unavailable.
 [CI 50747120805](https://github.com/jstroh/steam-bridge/actions/runs/50747120805)
 passed on `3372082` with the handle-based fallback. This is the baseline.
-
-The local checks below cover the new copy and input paths. Damage fully
-outside the presented area skips the copy without subtracting disjoint
-unsigned coordinates. A Windows baseline build stopped at the
-[existing host policy](test-findings-ledger.md#win-dev-buildscript-control-001--environment-blocker).
-Verify the native build and tests on each target in CI.
 
 On affected hardware qualify the signed candidate with both copy modes,
 visible-window pressure, rejected imports, repeated focus and overlay

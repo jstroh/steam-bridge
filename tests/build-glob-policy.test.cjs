@@ -68,6 +68,21 @@ test("build-tool pins retain exact archives, enforce the resolver and leave runt
   }
 });
 
+test("the Bridge build and typecheck use the pinned CLI even when the API dependency also provides tsc", () => {
+  const { devDependencies } = require("../package.json");
+  const { scripts } = require("../packages/steam-bridge/package.json");
+  const workspace = path.resolve(__dirname, "../packages/steam-bridge");
+  const compiler = path.resolve(__dirname, "../node_modules/typescript/bin/tsc");
+  for (const name of ["build", "typecheck"]) {
+    const [command, tool] = scripts[name].split(" ");
+    assert.equal(command, "node", name);
+    assert.equal(path.resolve(workspace, tool), compiler, name);
+  }
+  const result = spawnSync(process.execPath, [compiler, "--version"], { encoding: "utf8" });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout.trim(), `Version ${devDependencies.typescript}`);
+});
+
 const asar4Require = Module.createRequire(require.resolve("@electron/asar"));
 const builderRequire = Module.createRequire(require.resolve("app-builder-lib"));
 const asar3Require = Module.createRequire(builderRequire.resolve("@electron/asar"));

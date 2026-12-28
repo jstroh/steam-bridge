@@ -105,8 +105,8 @@
     ]
   },
   "scripts": {
-    "build": "tsc -p tsconfig.json && node ../../scripts/minify-dist.cjs",
-    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "build": "node ../../node_modules/typescript/bin/tsc -p tsconfig.json && node ../../scripts/minify-dist.cjs",
+    "typecheck": "node ../../node_modules/typescript/bin/tsc -p tsconfig.json --noEmit",
     "native:link": "node scripts/link-native.cjs"
   },
   "peerDependencies": {
