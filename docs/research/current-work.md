@@ -1,6 +1,6 @@
 # Current Work Checkpoint
 
-Last reviewed: 2026-12-27 UTC
+Last reviewed: 2026-12-28 UTC
 
 This is the replace-in-place recovery checkpoint described in
 [`AGENTS.md`](../../AGENTS.md). Earlier checkpoints, from the 2026-07 release
@@ -23,7 +23,9 @@ Build with npm 12.2.3 and Node 22.22.2 on the minimum supported build
 line. The new build dependencies require newer Node than the old 22.13
 runner. The resolver uses [checked-in tarballs](../../vendor/glob-hardening.md#selection-and-verification)
 with the same bytes and integrity checks. Keep runtime Node 18+ coverage.
-A clean local install passed host, JS, native and package checks on macOS.
+The December 28 refresh pins tar and its build alias at 8.2.3 and locks
+Tokio at 1.55.1. A clean macOS install passed the host, JS, native, API
+and package checks. The three Windows host cases still require Windows.
 Verify a clean build on each CI target before packaging for live tests.
 
 [CI 50743357284](https://github.com/jstroh/steam-bridge/actions/runs/50743357284)

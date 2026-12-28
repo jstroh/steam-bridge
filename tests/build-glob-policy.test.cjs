@@ -109,12 +109,12 @@ test("build adapters match their source, immutable archives and installed caller
   const lock = require("../package-lock.json");
   const tar = require("tar");
   assert.equal(builderRequire.resolve("tar"), require.resolve("tar"));
-  assert.equal(require("tar/package.json").version, "8.2.2");
+  assert.equal(require("tar/package.json").version, "8.2.3");
   const installerAsar = Module.createRequire(installerRequire.resolve("@electron/asar"));
   const rimraf = Module.createRequire(tempRequire.resolve("rimraf"));
   for (const [directory, dep, version, callers] of [
     ["glob-compat", "glob", "14.0.9", [asar3Require, installerAsar, rimraf]],
-    ["gyp-tar", "tar", "8.2.2", [gypRequire]]
+    ["gyp-tar", "tar", "8.2.3", [gypRequire]]
   ]) {
     const name = `steam-bridge-build-${directory}`;
     const filename = `${name}-1.0.0.tgz`;
