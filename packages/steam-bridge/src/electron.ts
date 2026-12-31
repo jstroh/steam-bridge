@@ -614,11 +614,12 @@ export function createElectronNativeInputForwarder(
         : eventModifiers;
       if (event.kind === "keyDown") heldKeys.set(keyCode, keyModifiers);
       else heldKeys.delete(keyCode);
+      const isAutoRepeat = event.kind === "keyDown" && Boolean(event.lparam & 0x40000000);
       return send({
         type: event.kind,
         keyCode,
-        modifiers: keyModifiers,
-        isAutoRepeat: event.kind === "keyDown" && Boolean(event.lparam & 0x40000000)
+        modifiers: isAutoRepeat ? [...keyModifiers, "isautorepeat"] : keyModifiers,
+        isAutoRepeat
       });
     }
 

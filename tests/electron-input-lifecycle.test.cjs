@@ -11,6 +11,45 @@ const nativeEdge = {
   alt: false, clientWidth: 800, clientHeight: 600, x: 300, y: 200
 };
 
+test("native input marks repeated key downs only on the dispatched Electron event", () => {
+  const sent = [];
+  const observed = [];
+  const input = createElectronNativeInputForwarder({
+    isDestroyed: () => false,
+    focus() {},
+    sendInputEvent(event) { sent.push(event); }
+  }, {
+    getContentSize: () => [800, 600],
+    onBeforeDispatch(_event, modifiers) { observed.push(modifiers); }
+  });
+  const forward = (kind, wparam, lparam) => {
+    assert.equal(input.forward({ ...nativeEdge, kind, wparam, lparam, shift: true, control: true }), true);
+  };
+  input.setActive(true);
+  forward("keyDown", 0x70, 1);
+  forward("keyDown", 0x70, 0x40000000);
+  forward("keyDown", 0x70, 0x40000001);
+  forward("keyUp", 0x70, 0xc0000001);
+  forward("keyDown", 0x61, 1);
+  forward("keyDown", 0x61, 0x40000001);
+  const held = ["shift", "control"];
+  assert.deepEqual(input.getDiagnostics().modifiers, held);
+  assert.equal(input.getDiagnostics().heldKeyCount, 1);
+  assert.deepEqual(observed, Array(6).fill(held));
+  input.release();
+  input.release();
+  assert.deepEqual(sent.map(e => [e.type, e.keyCode, e.modifiers, e.isAutoRepeat]), [
+    ["keyDown", "F1", held, false],
+    ["keyDown", "F1", [...held, "isautorepeat"], true],
+    ["keyDown", "F1", [...held, "isautorepeat"], true],
+    ["keyUp", "F1", held, false],
+    ["keyDown", "num1", [...held, "iskeypad"], false],
+    ["keyDown", "num1", [...held, "iskeypad", "isautorepeat"], true],
+    ["keyUp", "num1", [], undefined]
+  ]);
+  assert.equal(input.getDiagnostics().heldKeyCount, 0);
+});
+
 function nativeForwarder(interrupt) {
   const sent = [];
   let focusCount = 0;

@@ -1,6 +1,6 @@
 # Current Work Checkpoint
 
-Last reviewed: 2026-12-28 UTC
+Last reviewed: 2026-12-31 UTC
 
 This is the replace-in-place recovery checkpoint described in
 [`AGENTS.md`](../../AGENTS.md). Earlier checkpoints, from the 2026-07 release
@@ -39,6 +39,28 @@ maps and member order within object types in one declaration file.
 Typecheck, the package smoke test and the
 [build policy check](../../tests/build-glob-policy.test.cjs) passed.
 Keep this tooling change separate from 0.4.21.
+
+For the next release only, the [Electron example](../../examples/electron-basic/package.json)
+now targets 45.8.3. Both Electron version checks and the packed consumer
+check passed with Node 22.22.2 and npm 12.2.3. On Windows x64 and macOS
+arm64, Electron 45.8.3 running in Node mode loaded the signed candidate's
+0.4.21 package and found every one of the 1,159 required native functions.
+Neither check initialized Steam or exercised the renderer, input or overlay.
+
+The [Cargo lockfile](../../Cargo.lock) selects serde_json 1.0.158,
+zbus and zbus_macros 6.11.1,
+zbus_utils 6.2.2, zocket 0.3.0 and zruntime 0.3.1. The locked offline Linux
+x64 release cross-build succeeded with Rust 1.101.0. The local Zig wrapper
+reported two unsuccessful compiler probes and a deprecated linker flag.
+Static inspection confirmed the Node-API registration export and resolved
+all 1,049 Steam symbols against the candidate's companion libraries.
+Linux session-bus and device behavior still need native runtime proof.
+
+The development [Electron forwarder](../../packages/steam-bridge/src/electron.ts)
+now marks repeated key downs with Electron's `isautorepeat` modifier. The
+[renderer comparison](test-findings-ledger.md#electron-input-repeat-001--settled)
+confirmed correct flags on Electron 45.8.3. Typecheck and all 627 JavaScript
+tests passed. This fix is separate from the signed 0.4.21 candidate.
 
 [CI 50743357284](https://github.com/jstroh/steam-bridge/actions/runs/50743357284)
 at `c98ccef` passed the Windows delayed-fence test, including event query

@@ -1,10 +1,26 @@
 # Test Findings Ledger
 
-Last reviewed: 2026-12-27
+Last reviewed: 2026-12-31
 
 This is the fast index for deciding whether a live, manual, expensive, negative,
 or environment-sensitive experiment should be run again. Detailed artifact
 history remains in the linked platform documents.
+
+### ELECTRON-INPUT-REPEAT-001 — SETTLED
+
+On macOS arm64 with Electron 45.8.3, sending the `isAutoRepeat` field alone
+lost all six simulated repeats in both `before-input-event` and the page's
+`KeyboardEvent.repeat`. Each sequence used a down, two downs with bit 30
+set (with and without a low repeat count), an up with bit 30 set, a fresh
+down and a forced release. Adding `isautorepeat` to the repeated downs'
+modifier lists preserved all six repeats across Ctrl+Shift+F1, W and
+numpad 1. The other 12 events remained unmarked. The
+[regression test](../../tests/electron-input-lifecycle.test.cjs) checks
+the dispatch payload and held state. The renderer check used synthetic
+native events. It did not exercise Steam, OS capture or a physical device.
+
+**Repeat only when** Electron's input conversion, the native repeat-bit
+mapping or the [forwarder](../../packages/steam-bridge/src/electron.ts) changes.
 
 ### WIN-RESTORE-ZERO-CLIENT-PRESENT-001 — OPEN
 
