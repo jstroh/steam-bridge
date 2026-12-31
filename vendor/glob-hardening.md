@@ -53,9 +53,14 @@ real ASAR3/4 unpacking are regression-tested.
 ASAR 3 in both builder and Windows installer promisifies `glob.glob`. The
 copy of rimraf used by temp also calls glob directly, checks for magic and
 uses synchronous results. [glob-compat](glob-compat/index.cjs) implements
-those calls on glob 14. It keeps sorted matches by default and treats native
-Windows separators as paths. ASAR 4.3.4 now loads upstream glob 14 and
-minimatch 11. Cancellation and packaging checks cover the installed versions.
+those calls on glob 15. It keeps sorted matches by default and treats native
+Windows separators as paths. Root build overrides select glob 15.0.20 for
+both ASAR 4.3.4 and the adapter's glob-engine alias. The original adapter
+archive keeps its dependency declaration. Check the resolved package at
+each caller with the [build policy tests](../tests/build-glob-policy.test.cjs).
+ASAR 4 uses minimatch 11.0.33. Glob 15 removed the old walker callbacks.
+The tests exercise cancellation through its public walks and iterators,
+alongside the callback checks on the older derivative.
 The glob 13 derivative stays pinned for the archived source and control tests.
 Builder still uses the minimatch 10 derivative.
 

@@ -60,6 +60,8 @@
   "overrides": {
     "glob@7": "$steam-bridge-build-glob-compat",
     "glob@13": "$steam-bridge-build-glob13",
+    "glob@14": "15.0.20",
+    "glob-engine": "npm:glob@15.0.20",
     "minimatch@3": "$steam-bridge-build-minimatch3",
     "minimatch@5": "$steam-bridge-build-minimatch5",
     "minimatch@9": "$steam-bridge-build-minimatch9",

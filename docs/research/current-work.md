@@ -12,6 +12,16 @@ Standing architecture decisions live in the
 
 ## Active goal
 
+Before tagging 0.4.22, require fresh passing CI on the corrected main commit.
+[CI 53058241832](https://github.com/jstroh/steam-bridge/actions/runs/53058241832)
+passed eight jobs at `0603187`. The dependency job stopped before Rust audit.
+The [packaging tools](../../vendor/glob-hardening.md#build-adapters) now
+use glob 15.0.20. The full npm audit, clean engine-strict install, 16 build
+policy tests, 628 JavaScript tests, 56 native tests, format, native and API
+checks and package smoke passed on macOS arm64 with Node 22.22.2 and npm
+12.2.3. The new cancellation assertions also passed in the focused suite.
+CI still needs to verify all three hosts and the complete dependency job.
+
 Keep the signed [0.4.21](https://github.com/jstroh/steam-bridge/tree/v0.4.21)
 candidate at `1efb582` intact during hardware qualification. The
 [main checks](https://github.com/jstroh/steam-bridge/actions/runs/52378115141),

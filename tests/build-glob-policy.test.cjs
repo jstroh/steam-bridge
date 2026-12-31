@@ -98,7 +98,7 @@ const requirements = [
 ];
 
 test("ASAR 4 uses the current upstream glob and minimatch packages", () => {
-  for (const [name, version] of [["glob", "14.0.9"], ["minimatch", "11.0.28"]]) {
+  for (const [name, version] of [["glob", "15.0.20"], ["minimatch", "11.0.33"]]) {
     const metadata = asar4Require(`${name}/package.json`);
     assert.equal(metadata.name, name);
     assert.equal(metadata.version, version);
@@ -133,7 +133,7 @@ test("build adapters match their source, immutable archives and installed caller
   const installerAsar = Module.createRequire(installerRequire.resolve("@electron/asar"));
   const rimraf = Module.createRequire(tempRequire.resolve("rimraf"));
   for (const [directory, dep, version, callers] of [
-    ["glob-compat", "glob", "14.0.9", [asar3Require, installerAsar, rimraf]],
+    ["glob-compat", "glob", "15.0.20", [asar3Require, installerAsar, rimraf]],
     ["gyp-tar", "tar", "8.2.3", [gypRequire]]
   ]) {
     const name = `steam-bridge-build-${directory}`;
@@ -357,13 +357,18 @@ test("glob stops new filesystem traversal after cancellation while retaining nor
       });
     }};
     (async () => {
-      try { await req(dependency).glob('**/*', {cwd: root, fs: io, signal: signal.signal}); } catch (e) { if (e.message !== 'bounded-test-cancel') throw e; }
+      const walk = req(dependency).glob('**/*', {cwd: root, fs: io, signal: signal.signal});
+      if (process.argv[1] === 'installed') {
+        await require('node:assert/strict').rejects(walk, error => signal.signal.aborted && error === signal.signal.reason);
+      } else {
+        try { await walk; } catch (error) { if (error !== signal.signal.reason) throw error; }
+      }
       while (pending) await new Promise(resolve => setImmediate(resolve));
       const sync = req(dependency).globSync('**/*', {cwd: root});
       const asyncRows = await req(dependency).glob('**/*', {cwd: root});
       if (JSON.stringify(sync.sort()) !== JSON.stringify(asyncRows.sort())) throw new Error('API mismatch');
       fs.rmSync(root, {recursive: true});
-      console.log(JSON.stringify({after, normal: sync.length}));
+      console.log(JSON.stringify({after, cancelled: signal.signal.aborted, normal: sync.length}));
     })().catch(error => { console.error(error); process.exitCode = 1; });
   `;
   const run = mode => {
@@ -378,31 +383,54 @@ test("glob stops new filesystem traversal after cancellation while retaining nor
   assert.equal(after.after, 0);
   assert.equal(after.normal, before.normal);
   const installed = run("installed");
+  assert.equal(installed.cancelled, true);
   assert.equal(installed.after, 0);
   assert.equal(installed.normal, before.normal);
 });
 
-test("all four aborted glob walk entry points complete once without processing", async () => {
-  for (const [caller, dependency] of [[require, "steam-bridge-build-glob13"], [asar4Require, "glob"]]) {
-    const entry = caller.resolve(dependency);
-    const { GlobUtil } = require(path.join(path.dirname(entry), "walker.js"));
-    for (const name of ["walkCB", "walkCB2", "walkCBSync", "walkCB2Sync"]) {
-      const controller = new AbortController();
-      const host = new GlobUtil([], {}, { signal: controller.signal });
-      controller.abort();
-      let completions = 0;
-      let processed = 0;
-      const processor = { processPatterns() { processed++; throw new Error("processed after abort"); } };
-      host.walkCB2 = host.walkCB2Sync = () => { processed++; };
-      const args = name.includes("CB2") ? [{}, [], processor, () => completions++] : [{}, [], () => completions++];
-      GlobUtil.prototype[name].apply(host, args);
-      assert.equal(completions, 1, name);
-      assert.equal(processed, 0, name);
-    }
-    const metadata = caller(`${dependency}/package.json`);
-    const root = path.dirname(caller.resolve(`${dependency}/package.json`));
-    const esm = await import(pathToFileURL(path.join(root, metadata.exports["."].import.default)).href);
-    assert.deepEqual(esm.globSync("missing-*", { cwd: __dirname }), []);
+test("all four aborted glob 13 walk entry points complete once without processing", async () => {
+  const dependency = "steam-bridge-build-glob13";
+  const entry = require.resolve(dependency);
+  const { GlobUtil } = require(path.join(path.dirname(entry), "walker.js"));
+  for (const name of ["walkCB", "walkCB2", "walkCBSync", "walkCB2Sync"]) {
+    const controller = new AbortController();
+    const host = new GlobUtil([], {}, { signal: controller.signal });
+    controller.abort();
+    let completions = 0;
+    let processed = 0;
+    const processor = { processPatterns() { processed++; throw new Error("processed after abort"); } };
+    host.walkCB2 = host.walkCB2Sync = () => { processed++; };
+    const args = name.includes("CB2") ? [{}, [], processor, () => completions++] : [{}, [], () => completions++];
+    GlobUtil.prototype[name].apply(host, args);
+    assert.equal(completions, 1, name);
+    assert.equal(processed, 0, name);
+  }
+  const metadata = require(`${dependency}/package.json`);
+  const root = path.dirname(require.resolve(`${dependency}/package.json`));
+  const esm = await import(pathToFileURL(path.join(root, metadata.exports["."].import.default)).href);
+  assert.deepEqual(esm.globSync("missing-*", { cwd: __dirname }), []);
+});
+
+test("ASAR 4 glob stops before reading for cancelled walks and iterators in both module formats", async () => {
+  const root = path.dirname(asar4Require.resolve("glob/package.json"));
+  const metadata = asar4Require("glob/package.json");
+  const esm = await import(pathToFileURL(path.join(root, metadata.exports["."].import.default)).href);
+  for (const api of [asar4Require("glob"), esm]) {
+    let reads = 0;
+    const unexpected = () => { reads++; throw new Error("read after abort"); };
+    const controller = new AbortController();
+    const reason = new Error("already cancelled");
+    controller.abort(reason);
+    const options = { cwd: __dirname, signal: controller.signal,
+      fs: { readdir: unexpected, readdirSync: unexpected, lstatSync: unexpected,
+        promises: { readdir: unexpected, lstat: unexpected } } };
+    const cancelled = error => error === reason;
+    assert.throws(() => api.globSync("**/*", options), cancelled);
+    assert.throws(() => api.globIterateSync("**/*", options).next(), cancelled);
+    await assert.rejects(api.glob("**/*", options), cancelled);
+    await assert.rejects(api.globIterate("**/*", options).next(), cancelled);
+    assert.equal(reads, 0);
+    assert.deepEqual(api.globSync("missing-*", { cwd: __dirname }), []);
   }
 });
 
