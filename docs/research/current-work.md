@@ -1,6 +1,6 @@
 # Current Work Checkpoint
 
-Last reviewed: 2026-12-31 UTC
+Last reviewed: 2027-01-01 UTC
 
 This is the replace-in-place recovery checkpoint described in
 [`AGENTS.md`](../../AGENTS.md). Earlier checkpoints, from the 2026-07 release
@@ -12,24 +12,25 @@ Standing architecture decisions live in the
 
 ## Active goal
 
-Before tagging 0.4.22, require fresh passing CI on the corrected main commit.
-[CI 53058241832](https://github.com/jstroh/steam-bridge/actions/runs/53058241832)
-passed eight jobs at `0603187`. The dependency job stopped before Rust audit.
-The [packaging tools](../../vendor/glob-hardening.md#build-adapters) now
-use glob 15.0.20. The full npm audit, clean engine-strict install, 16 build
-policy tests, 628 JavaScript tests, 56 native tests, format, native and API
-checks and package smoke passed on macOS arm64 with Node 22.22.2 and npm
-12.2.3. The new cancellation assertions also passed in the focused suite.
-CI still needs to verify all three hosts and the complete dependency job.
+Keep the signed [0.4.22](https://github.com/jstroh/steam-bridge/tree/v0.4.22)
+at `f50bfcf8` intact for qualification. [Main CI](https://github.com/jstroh/steam-bridge/actions/runs/53059355517)
+passed all nine jobs before tagging. [Tag CI](https://github.com/jstroh/steam-bridge/actions/runs/53059944869)
+passed nine jobs and the [release workflow](https://github.com/jstroh/steam-bridge/actions/runs/53059944872)
+passed five. Windows verified the signed addon and timestamp. The resulting
+package is still pending live checks and npm publication.
 
-Keep the signed [0.4.21](https://github.com/jstroh/steam-bridge/tree/v0.4.21)
-candidate at `1efb582` intact during hardware qualification. The
+The next development lock selects tar 8.2.4 for both the packaging tools and
+the [node-gyp adapter](../../vendor/gyp-tar/index.cjs). With Node 22.22.2
+and npm 12.2.3 on macOS arm64, the engine-strict install, full npm audit,
+16 packaging policy tests, 628 JavaScript tests and package smoke passed.
+The Linux dependency change below also needs CI and native session testing.
+
+The earlier [0.4.21](https://github.com/jstroh/steam-bridge/tree/v0.4.21)
+package at `1efb582` remains a separate signed reference. Its
 [main checks](https://github.com/jstroh/steam-bridge/actions/runs/52378115141),
 [tag checks](https://github.com/jstroh/steam-bridge/actions/runs/52380537533)
 and [release build](https://github.com/jstroh/steam-bridge/actions/runs/52380537491)
-passed. The first release attempt never started its macOS job. The second
-produced the first signed Windows addon and the matching symbols. Verify
-that exact package for live tests. No npm publication yet.
+passed.
 
 The [copy contract](windows-copy-completion.md#failed-imports) preserves
 pending and visible frames after rejected imports and reports whether a
@@ -38,7 +39,7 @@ continuous holds across stale polls and avoids new actions on focus or
 controller changes. The signed build also uses the [isolated npm setup](../../.github/actions/setup-build-npm/action.yml)
 and [CLI 4 symbol checks](../../scripts/verify-windows-native-symbols.cjs).
 
-For the next build, invoke the root TypeScript CLI by path in both
+The 0.4.22 build invokes the root TypeScript CLI by path in both
 workspace scripts. On a clean npm 12.2.3 macOS install, the shared
 `tsc` shim selected TypeScript 6.0.3 from the compiler API dependency
 instead of the pinned 7.1.2. Keep the version 6 API for
@@ -50,7 +51,7 @@ Typecheck, the package smoke test and the
 [build policy check](../../tests/build-glob-policy.test.cjs) passed.
 Keep this tooling change separate from 0.4.21.
 
-For the next release only, the [Electron example](../../examples/electron-basic/package.json)
+In 0.4.22 the [Electron example](../../examples/electron-basic/package.json)
 now targets 45.8.3. Both Electron version checks and the packed consumer
 check passed with Node 22.22.2 and npm 12.2.3. On Windows x64 and macOS
 arm64, Electron 45.8.3 running in Node mode loaded the signed candidate's
@@ -58,15 +59,15 @@ arm64, Electron 45.8.3 running in Node mode loaded the signed candidate's
 Neither check initialized Steam or exercised the renderer, input or overlay.
 
 The [Cargo lockfile](../../Cargo.lock) selects serde_json 1.0.158,
-zbus and zbus_macros 6.11.1,
-zbus_utils 6.2.2, zocket 0.3.0 and zruntime 0.3.1. The locked offline Linux
+zbus and zbus_macros 6.12.0,
+zbus_utils 6.3.0, zocket 0.3.0 and zruntime 0.3.1. The locked offline Linux
 x64 release cross-build succeeded with Rust 1.101.0. The local Zig wrapper
 reported two unsuccessful compiler probes and a deprecated linker flag.
 Static inspection confirmed the Node-API registration export and resolved
-all 1,049 Steam symbols against the candidate's companion libraries.
+all 1,049 Steam symbols against the 0.4.22 companion libraries.
 Linux session-bus and device behavior still need native runtime proof.
 
-The development [Electron forwarder](../../packages/steam-bridge/src/electron.ts)
+The 0.4.22 [Electron forwarder](../../packages/steam-bridge/src/electron.ts)
 now marks repeated key downs with Electron's `isautorepeat` modifier. The
 [renderer comparison](test-findings-ledger.md#electron-input-repeat-001--settled)
 confirmed correct flags on Electron 45.8.3. Typecheck and all 627 JavaScript
