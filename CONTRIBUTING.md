@@ -41,6 +41,19 @@ your local SDK location. The Release workflow copies the exact upstream
 redistributables into the audited npm tarball; package consumers do not need a
 separate SDK installation.
 
+CI and Release use [the same Linux x64 build](.github/actions/build-linux-addon/action.yml).
+To reproduce it, install Zig 0.14.1 and the Rust x86_64-unknown-linux-gnu target,
+use Cargo's default target directory so the SDK library search sees the
+build outputs, then run `bash scripts/build-linux-addon.sh` from the root. Zig
+targets glibc 2.17 for the addon. On Linux x64, use GNU binutils and run
+`node packages/steam-bridge/scripts/link-native.cjs --runtime-only --target x86_64-unknown-linux-gnu`
+followed by `node scripts/verify-release-artifacts.cjs --target x86_64-unknown-linux-gnu`.
+The verifier checks the addon and both SDK libraries for glibc requirements
+above 2.31 before checking runtime dependencies. GNU `ldd -r` must finish
+successfully. Only unresolved Node-API imports are expected outside Node.
+Compatibility with the Steam runtime also depends on the host libraries
+and needs separate live verification.
+
 The project supports Apple Silicon macOS only (`aarch64-apple-darwin`). Intel
 macOS is intentionally unsupported. Keep builds, prebuilds, docs, and examples
 aligned with that target unless the support policy changes.

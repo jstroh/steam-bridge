@@ -1,0 +1,16 @@
+name: Build Linux release addon
+description: Build the Linux x64 addon against an explicit glibc baseline
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        set -euo pipefail
+        tools=$(mktemp -d "$RUNNER_TEMP/bridge-zig.XXXXXXXX")
+        trap 'rm -rf "$tools"' EXIT
+        archive=zig-x86_64-linux-0.14.1.tar.xz
+        curl --fail --silent --show-error --location --proto '=https' --retry 2 --max-time 180 \
+          "https://ziglang.org/download/0.14.1/$archive" -o "$tools/$archive"
+        echo "24aeeec8af16c381934a6cd7d95c807a8cb2cf7df9fa40d359aa884195c4716c  $tools/$archive" | sha256sum --check -
+        tar -xJf "$tools/$archive" -C "$tools" --strip-components=1
+        PATH="$tools:$PATH" bash scripts/build-linux-addon.sh

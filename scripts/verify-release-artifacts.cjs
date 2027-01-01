@@ -2,6 +2,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const { spawnSync } = require("node:child_process");
+const { verifyLinuxGlibc } = require("./verify-linux-glibc.cjs");
 const {
   WINDOWS_NATIVE_ADDON,
   inspectWindowsRuntimeDirectory
@@ -69,18 +70,18 @@ function verifyCurrentPlatformArtifact(nativePath) {
 }
 
 function verifyLinuxArtifact(nativePath) {
-  const ldd = run("ldd", ["-r", nativePath], { encoding: "utf8", check: false });
-  const lddOutput = `${ldd.stdout || ""}${ldd.stderr || ""}`;
+  for (const file of expectedFiles) {
+    verifyLinuxGlibc(file);
+  }
+
+  const ldd = run("ldd", ["-r", nativePath], { encoding: "utf8" });
+  const lddOutput = `${ldd.stdout || ""}\n${ldd.stderr || ""}`;
   const missingLibraries = lddOutput.split(/\r?\n/).filter((line) => /\bnot found\b/.test(line));
   const unresolvedSymbols = unresolvedLinuxSymbolLines(lddOutput).filter(
     ({ symbol }) => !isAllowedLinuxAddonImport(symbol)
   );
 
-  if (
-    missingLibraries.length > 0 ||
-    unresolvedSymbols.length > 0 ||
-    (ldd.status !== 0 && unresolvedLinuxSymbolLines(lddOutput).length === 0)
-  ) {
+  if (missingLibraries.length > 0 || unresolvedSymbols.length > 0) {
     throw new Error(
       [
         `Linux native artifact has unresolved runtime dependencies: ${nativePath}`,
@@ -170,14 +171,16 @@ function currentTarget() {
 function run(command, args, options = {}) {
   const result = spawnSync(command, args, {
     encoding: options.encoding,
+    env: process.platform === "linux" ? { ...process.env, LC_ALL: "C" } : process.env,
     stdio: options.encoding ? ["ignore", "pipe", "pipe"] : "inherit",
     shell: process.platform === "win32"
   });
 
-  if (options.check !== false && result.status !== 0) {
+  if (result.error || result.signal || result.status !== 0) {
     throw new Error(
       [
         `Command failed: ${command} ${args.join(" ")}`,
+        result.error?.message || result.signal || `Exit status: ${result.status}`,
         result.stderr?.trim(),
         result.stdout?.trim()
       ].filter(Boolean).join("\n")

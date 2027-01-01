@@ -12,6 +12,12 @@ Standing architecture decisions live in the
 
 ## Active goal
 
+Prepare 0.4.23 locally for Linux runtime compatibility. The package versions
+and lockfile agree. The release verifier requires a successful `ldd -r`
+scan before accepting unresolved Node-API imports. A regression test covers
+failed scans, partial output and missing non-Node symbols. The local checks
+do not establish hosted CI, signing, live Steam acceptance or publication.
+
 Keep the signed [0.4.22](https://github.com/jstroh/steam-bridge/tree/v0.4.22)
 at `f50bfcf8` intact for qualification. [Main CI](https://github.com/jstroh/steam-bridge/actions/runs/53059355517)
 passed all nine jobs before tagging. [Tag CI](https://github.com/jstroh/steam-bridge/actions/runs/53059944869)
@@ -58,14 +64,18 @@ arm64, Electron 45.8.3 running in Node mode loaded the signed candidate's
 0.4.21 package and found every one of the 1,159 required native functions.
 Neither check initialized Steam or exercised the renderer, input or overlay.
 
-The [Cargo lockfile](../../Cargo.lock) selects serde_json 1.0.158,
-zbus and zbus_macros 6.12.0,
-zbus_utils 6.3.0, zocket 0.3.0 and zruntime 0.3.1. The locked offline Linux
-x64 release cross-build succeeded with Rust 1.101.0. The local Zig wrapper
-reported two unsuccessful compiler probes and a deprecated linker flag.
-Static inspection confirmed the Node-API registration export and resolved
-all 1,049 Steam symbols against the 0.4.22 companion libraries.
-Linux session-bus and device behavior still need native runtime proof.
+The [Cargo lockfile](../../Cargo.lock) selects cc 1.17.0 and
+find-msvc-tools 0.1.19. Rust 1.101.0 passed all 56 native tests on
+macOS arm64. The Linux x64 addon from 0.4.22 requires glibc 2.33 and 2.34.
+CI and Release now share a [Zig 0.14.1 build](../../scripts/build-linux-addon.sh)
+and enforce a glibc 2.31 ceiling for the addon and both SDK libraries.
+The cross-build resolved all 1,049 Steam imports and loaded 1,159 native
+functions under Node 22.22.2 in an emulated Debian 11 environment. In that
+environment the release verifier rejected the 0.4.22 addon and accepted
+the cross-build with the same SDK libraries. See
+[the Linux ledger](test-findings-ledger.md#linux-x64-release-compatibility).
+The Windows dependency tree resolved. Windows SDK discovery, platform CI
+and live Steam sessions still need verification on this revision.
 
 The 0.4.22 [Electron forwarder](../../packages/steam-bridge/src/electron.ts)
 now marks repeated key downs with Electron's `isautorepeat` modifier. The

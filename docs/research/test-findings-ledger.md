@@ -1471,6 +1471,13 @@ changes, or an affected-device candidate becomes available. See
 
 ## Steam Deck and Linux x64
 
+### Linux x64 release compatibility
+
+| ID | Status | Finding | Repeat only when | Evidence |
+| --- | --- | --- | --- | --- |
+| `LINUX-GLIBC-231-001` | `SETTLED` | The Debian 11 glibc 2.31 loader rejected the 0.4.22 addon on missing GLIBC_2.33 and GLIBC_2.34 versions. Its relocation trace exited zero despite errors. The locked Zig cross-build resolved with the same SDK libraries. In an offline x64 VM with glibc 2.31, Node 22.22.2 loaded all 1,159 functions. This covers loading only. Steam, Electron and host library selection remain untested on this build. | The build inputs, release artifact, supported runtime or library search path change, or live evidence points to a load failure. Keep the automated release checks on each build. | [Build](../../scripts/build-linux-addon.sh), [glibc check](../../scripts/verify-linux-glibc.cjs), [release verification](../../scripts/verify-release-artifacts.cjs) |
+| `LINUX-RELOCATION-STATUS-001` | `SETTLED` | The verifier accepted a failed relocation scan when its output included only expected Node imports. Status, signal and execution errors now stop verification before symbol filtering. | If the Linux verification command or loader changes. | [Regression](../../tests/steam-bridge.test.cjs), [verifier](../../scripts/verify-release-artifacts.cjs). |
+
 ### 2026-10-04 virtual gamepad discovery
 
 | ID | Status | Finding | Repeat only when | Evidence |

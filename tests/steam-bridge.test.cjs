@@ -236,6 +236,82 @@ test("Public releases retain matching native symbols without consumer crash-serv
   assert.doesNotMatch(verifier, /SENTRY_AUTH_TOKEN|"upload"/u);
 });
 
+test("Linux release verification checks imported glibc versions numerically", () => {
+  const { checkGlibcVersions } = require("../scripts/verify-linux-glibc.cjs");
+  const inspect = (...versions) => checkGlibcVersions("fixture.so", [
+    "Version definitions:",
+    "    0x069691ba 0x00 04 GLIBC_2.39",
+    "Version References:",
+    "  required from libc.so.6:",
+    ...versions.map((version) => "    0x069691ba 0x00 04 " + version)
+  ].join("\n"));
+  inspect("GLIBC_2.2.5", "GLIBC_2.9", "GLIBC_2.17", "GLIBC_2.31", "GLIBC_2.31.0", "GLIBCXX_3.4.21");
+  for (const version of ["GLIBC_2.31.1", "GLIBC_2.33", "GLIBC_2.34", "GLIBC_2.100", "GLIBC_3.0", "GLIBC_PRIVATE", "GLIBC_ABI_DT_RELR"]) {
+    assert.throws(() => inspect("GLIBC_2.17", version), (error) =>
+      error.message.includes("fixture.so") && error.message.includes(version) && error.message.includes("2.31")
+    );
+  }
+  assert.throws(() => inspect("GCC_3.0"), /Missing glibc/u);
+  assert.throws(() => checkGlibcVersions("empty.node", "GLIBC_2.17"), /Missing glibc/u);
+});
+
+test("Linux release verification requires a complete relocation scan even with expected Node imports", () => {
+  const script = readSourceFile("scripts", "verify-release-artifacts.cjs");
+  function verify(result) {
+    const seen = [];
+    vm.runInNewContext(script, {
+      __dirname: path.join(repoRoot, "scripts"),
+      process: { platform: "linux", arch: "x64", env: { LC_ALL: "de_DE.UTF-8" }, argv: [] },
+      console: { log() {} },
+      require(id) {
+        if (id === "node:fs") return { existsSync: () => true, lstatSync: () => ({ isFile: () => true, size: 1 }) };
+        if (id === "./verify-windows-packaged-artifacts.cjs") return {};
+        if (id === "./verify-linux-glibc.cjs") return { verifyLinuxGlibc() {} };
+        if (id === "node:child_process") return {
+          spawnSync(command, args, options) {
+            seen.push({ command, args, options });
+            if (command === "ldd") return result;
+            assert.equal(command, "nm");
+            return { status: 0, stdout: "", stderr: "" };
+          }
+        };
+        return require(id);
+      }
+    });
+    return seen;
+  }
+  const normal = { status: 0, stdout: "undefined symbol: napi_get_value_int32 (addon.node)\n", stderr: "undefined symbol: node_api_get_module_file_name (addon.node)\n" };
+  assert.throws(() => verify({ ...normal, status: 1 }), /Command failed: ldd/);
+  assert.throws(() => verify({ ...normal, status: null, signal: "SIGTERM" }), /Command failed: ldd/);
+  assert.throws(() => verify({ ...normal, status: null, error: new Error("interrupted") }), /Command failed: ldd/);
+  assert.throws(() => verify({ ...normal, stderr: "libsteam_api.so => not found\n" }), /unresolved runtime dependencies/);
+  assert.throws(() => verify({ ...normal, stderr: "undefined symbol: unexpected (addon.node)\n" }), /unresolved runtime dependencies/);
+  assert.throws(() => verify({ status: 0, stdout: "undefined symbol: napi_test", stderr: "undefined symbol: missing" }), /unresolved runtime dependencies/);
+  const calls = verify(normal);
+  assert.deepEqual(calls.map(({ command }) => command), ["ldd", "nm"]);
+  assert.equal(calls[0].args[0], "-r");
+  assert.equal(calls[0].options.env.LC_ALL, "C");
+});
+
+test("Linux CI and release use the same pinned build and check the packaged runtime before upload", () => {
+  for (const name of ["ci.yml", "release.yml"]) {
+    const workflow = readSourceFile(".github", "workflows", name);
+    const tests = workflow.search(/^[ \t]*(?:-[ \t]+)?run:[ \t]+npm test[ \t]*$/mu);
+    const build = workflow.indexOf("uses: ./.github/actions/build-linux-addon");
+    const link = workflow.indexOf("link-native.cjs --runtime-only", build);
+    const verify = workflow.indexOf("node scripts/verify-release-artifacts.cjs --target", link);
+    assert.match(workflow, /if: matrix\.target == 'x86_64-unknown-linux-gnu'\s+uses: \.\/\.github\/actions\/build-linux-addon/u);
+    assert.ok(tests >= 0 && build > tests && link > build && verify > link);
+    if (name === "release.yml") assert.ok(workflow.indexOf("uses: actions/upload-artifact", link) > verify);
+  }
+  const action = readSourceFile(".github", "actions", "build-linux-addon", "action.yml");
+  assert.match(action, /[0-9a-f]{64} .+sha256sum --check -/u);
+  assert.ok(action.indexOf("sha256sum") < action.indexOf("tar -xJf"));
+  assert.match(action, /bash scripts\/build-linux-addon\.sh/u);
+  const verifier = readSourceFile("scripts", "verify-release-artifacts.cjs");
+  assert.match(verifier, /for \(const file of expectedFiles\) \{\s+verifyLinuxGlibc\(file\);/u);
+});
+
 test("Windows release assembly uses the exact Cargo addon without CLI reconciliation", () => {
   const workflow = readSourceFile(".github", "workflows", "release.yml");
   const start = workflow.indexOf("- name: Build exact Windows native addon");
@@ -250,7 +326,7 @@ test("Windows release assembly uses the exact Cargo addon without CLI reconcilia
   assert.match(step, /Copy-Item -LiteralPath \$nativeDll -Destination \$addon/u);
   assert.match(step, /Get-FileHash -LiteralPath \$nativeDll -Algorithm SHA256/u);
   assert.match(step, /Get-FileHash -LiteralPath \$addon -Algorithm SHA256/u);
-  assert.match(workflow, /if: matrix\.target != 'x86_64-pc-windows-msvc'\s+run: npx napi build/u);
+  assert.match(workflow, /if: matrix\.target == 'aarch64-apple-darwin'\s+run: npx napi build/u);
   assert.doesNotMatch(step, /npx napi|steam_bridge_native\.local\.node/u);
 });
 
