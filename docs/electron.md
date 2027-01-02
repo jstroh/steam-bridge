@@ -219,6 +219,31 @@ forwarder handles key/modifier translation, numpad identity, aspect-fit pointer
 mapping, capture continuity, and release cleanup. Menu actions and
 fullscreen/overlay shortcuts remain explicit application callbacks.
 
+On X11, releasing a key while another window has focus can leave an application
+shortcut waiting for its key-up. On focus return, the native host compares its
+held keys with the server's paired key state. A missing key generates a
+`keyUp` with `message` 11 (`KeymapNotify`) for the original virtual key.
+The shift, control and alt fields are false on this cleanup event. It
+does not describe the current modifier state. Use it to clear held keys
+in `onBeforeDispatch`, even if the host declined focus. This cleanup
+cannot reactivate an inactive renderer. The forwarder skips a
+second renderer release if it already released the key on blur. Keys held
+through the switch retain their repeat state. The snapshot never creates a
+press. A key first held elsewhere cannot generate a shortcut, text or
+a stray key-up in the host. The host ignores its repeats until release.
+If a tracked key goes up and down again while away, X11 reports it as
+still held. On servers without detectable auto-repeat, a release and
+press with the same keycode and timestamp count as a repeat.
+
+On X11, the optional `meta` field reports Super on key, character and
+pointer events. The forwarder uses it on key events to distinguish an
+exact shortcut from one with Super held after a focus change. Pointer
+events that include `meta` also refresh Alt and Super together. Older
+addons that omit the field still use key transitions. Detecting a Super
+key pressed outside the window requires a distinct XKB modifier bit.
+The host excludes common lock and layout modifiers to avoid treating
+Num Lock or a layout switch as Super.
+
 Keep logical coordinates, physical backing pixels, and DPI conversions distinct.
 Render and input must use the same aspect-fit rectangle. Do not fix an input
 offset by changing camera zoom or drawing a differently sized game surface.

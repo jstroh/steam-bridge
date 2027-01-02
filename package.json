@@ -1,7 +1,7 @@
 {
   "name": "steam-bridge-monorepo",
   "private": true,
-  "version": "0.4.23",
+  "version": "0.4.24",
   "packageManager": "npm@12.2.3",
   "workspaces": [
     "packages/*",
@@ -76,7 +76,7 @@
     "node-gyp": {
       "tar@7": "$steam-bridge-build-gyp-tar"
     },
-    "tar-engine": "npm:tar@8.2.4",
+    "tar-engine": "npm:tar@8.2.5",
     "semver@7": "7.8.6"
   },
   "devDependencies": {
@@ -94,7 +94,7 @@
     "@sentry/cli": "4.9.0",
     "electron-builder": "26.18.1",
     "http-cache-semantics": "file:./vendor/http-cache-semantics",
-    "tar": "8.2.4",
+    "tar": "8.2.5",
     "sprintf-js": "file:./vendor/sprintf-js",
     "terser": "^5.51.4",
     "@typescript/typescript6": "6.0.2",

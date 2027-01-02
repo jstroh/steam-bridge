@@ -50,6 +50,137 @@ test("native input marks repeated key downs only on the dispatched Electron even
   assert.equal(input.getDiagnostics().heldKeyCount, 0);
 });
 
+test("X11 focus reconciliation clears shortcut state without releasing a renderer key twice", () => {
+  const sent = [];
+  const observed = [];
+  const input = createElectronNativeInputForwarder({
+    isDestroyed: () => false,
+    focus() {},
+    sendInputEvent(event) { sent.push([event.type, event.keyCode]); }
+  }, {
+    getContentSize: () => [800, 600],
+    onBeforeDispatch(event) { observed.push([event.kind, event.message]); }
+  });
+  const forward = (kind, message) => {
+    assert.equal(input.forward({ ...nativeEdge, kind, message, wparam: 0x78 }), true);
+  };
+  forward("focus", 9);
+  forward("keyDown", 2);
+  forward("blur", 10);
+  forward("focus", 9);
+  forward("keyUp", 11);
+  forward("keyDown", 2);
+  forward("keyUp", 3);
+  assert.deepEqual(observed, [["keyDown", 2], ["keyUp", 11], ["keyDown", 2], ["keyUp", 3]]);
+  assert.deepEqual(sent, [["keyDown", "F9"], ["keyUp", "F9"], ["keyDown", "F9"], ["keyUp", "F9"]]);
+  forward("keyDown", 2);
+  forward("keyUp", 11);
+  forward("keyUp", 3);
+  assert.deepEqual(sent.slice(4), [["keyDown", "F9"], ["keyUp", "F9"], ["keyUp", "F9"]]);
+  assert.equal(input.getDiagnostics().heldKeyCount, 0);
+  assert.equal(input.getDiagnostics().rejectedEventCount, 0);
+});
+
+test("X11 key snapshots preserve Super across focus without injecting another press", () => {
+  const sent = [];
+  const observed = [];
+  const input = createElectronNativeInputForwarder({
+    isDestroyed: () => false,
+    focus() {},
+    sendInputEvent(event) { sent.push(event); }
+  }, {
+    getContentSize: () => [800, 600],
+    onBeforeDispatch(event, modifiers) {
+      if (event.wparam === 0x7a && event.kind === "keyDown") observed.push(modifiers.includes("meta"));
+    }
+  });
+  const forward = (kind, wparam, meta) => {
+    assert.equal(input.forward({ ...nativeEdge, kind, wparam, control: true, shift: true,
+      ...(meta === undefined ? {} : { meta }) }), true);
+  };
+  forward("focus", 0);
+  forward("keyDown", 0x5b);
+  forward("keyDown", 0x7a);
+  forward("blur", 0);
+  forward("focus", 0);
+  forward("keyDown", 0x7a, true);
+  forward("keyUp", 0x7a, true);
+  forward("keyDown", 0x7a, false);
+  forward("keyUp", 0x7a, false);
+  forward("keyDown", 0x5c);
+  forward("keyUp", 0x5c);
+  forward("keyDown", 0x7a);
+  assert.deepEqual(observed, [true, true, false, false]);
+  const presses = sent.filter(e => e.type === "keyDown");
+  assert.deepEqual(presses.map(e => e.keyCode), ["Super", "F11", "F11", "F11", "Super", "F11"]);
+  assert.deepEqual(presses.map(e => e.modifiers.includes("meta")), [true, true, true, false, true, false]);
+  input.release();
+});
+
+test("X11 pointer snapshots refresh Alt and Super when their key edges belonged to another window", () => {
+  const sent = [];
+  const input = createElectronNativeInputForwarder({
+    isDestroyed: () => false,
+    focus() {},
+    sendInputEvent(event) { sent.push(event); }
+  }, { getContentSize: () => [800, 600] });
+  const forward = (kind, props = {}) => {
+    assert.equal(input.forward({ ...nativeEdge, kind, wparam: 0, ...props }), true);
+  };
+  forward("focus");
+  forward("keyDown", { wparam: 0x41, alt: true, meta: true });
+  forward("mouseMove", { meta: false });
+  assert.deepEqual(sent.at(-1).modifiers, []);
+  forward("mouseMove", { alt: true, meta: true });
+  assert.deepEqual(sent.at(-1).modifiers, ["alt", "meta"]);
+  forward("mouseMove");
+  assert.deepEqual(sent.at(-1).modifiers, ["alt", "meta"]);
+  forward("leftMouseDown", { wparam: 1, meta: false });
+  assert.equal(sent.at(-1).type, "mouseDown");
+  assert.equal(sent.at(-1).button, "left");
+  assert.deepEqual(sent.at(-1).modifiers, []);
+  input.release();
+});
+
+test("X11 recovery cannot override an activation veto or revive a destroyed renderer", () => {
+  for (const consumed of [false, true]) {
+    const sent = [];
+    const cleanup = [];
+    let attempts = 0;
+    let destroyed = false;
+    const input = createElectronNativeInputForwarder({
+      isDestroyed: () => destroyed,
+      focus() { assert.fail("recovery cannot focus the renderer"); },
+      sendInputEvent(event) { sent.push(event.type); }
+    }, {
+      getContentSize: () => [800, 600],
+      onFocusChanged(active) {
+        if (active && ++attempts === 1) input.setActive(false);
+      },
+      onBeforeDispatch(event) {
+        if (event.message !== 11) return false;
+        cleanup.push(event.wparam);
+        return consumed;
+      }
+    });
+    const forward = (kind, message, wparam = 0x78) => input.forward({ ...nativeEdge, kind, message, wparam });
+    input.setActive(true);
+    forward("keyDown", 2);
+    forward("blur", 10);
+    forward("focus", 9);
+    assert.equal(forward("keyUp", 11), true);
+    assert.equal(forward("keyUp", 11, 0xa0), true);
+    assert.equal(attempts, 1);
+    assert.deepEqual(cleanup, [0x78, 0xa0]);
+    assert.deepEqual(sent, ["keyDown", "keyUp"]);
+    assert.equal(input.getDiagnostics().active, false);
+    destroyed = true;
+    assert.equal(forward("keyUp", 11, 0xa2), false);
+    assert.deepEqual(cleanup, [0x78, 0xa0]);
+    assert.equal(attempts, 1);
+  }
+});
+
 function nativeForwarder(interrupt) {
   const sent = [];
   let focusCount = 0;

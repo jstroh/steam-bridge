@@ -426,6 +426,7 @@ export function createElectronNativeInputForwarder(
   if (!options || typeof options.getContentSize !== "function") {
     throw new TypeError("Electron native input forwarding requires getContentSize");
   }
+  const X11_KEYMAP_NOTIFY = 11;
   const modifiers = new Set<ElectronNativeInputModifier>();
   let modifierSnapshot: readonly ElectronNativeInputModifier[] = [];
   const heldKeys = new Map<string, readonly ElectronNativeInputModifier[]>();
@@ -571,6 +572,12 @@ export function createElectronNativeInputForwarder(
       rejectedEventCount += 1;
       return false;
     }
+    const focusRelease = event.kind === "keyUp" && event.message === X11_KEYMAP_NOTIFY;
+    if (focusRelease && !active) {
+      if (!usable()) return rejected();
+      options.onBeforeDispatch?.(event, modifierSnapshot);
+      return true;
+    }
     if (updateElectronNativeModifiers(modifiers, event)) modifierSnapshot = Array.from(modifiers);
     const eventModifiers = modifierSnapshot;
     const generation = releaseGeneration;
@@ -609,6 +616,7 @@ export function createElectronNativeInputForwarder(
         rejectedEventCount += 1;
         return false;
       }
+      if (focusRelease && !heldKeys.has(keyCode)) return true;
       const keyModifiers = electronNativeNumpadKey(keyCode)
         ? [...new Set<ElectronNativeInputModifier>([...eventModifiers, "iskeypad"])]
         : eventModifiers;
@@ -1141,9 +1149,16 @@ function updateElectronNativeModifiers(
           : undefined;
   if (modifier && event.kind === "keyDown") update(modifier, true);
   else if (modifier && event.kind === "keyUp") update(modifier, false);
+  if (event.meta !== undefined && (event.kind === "keyDown" || event.kind === "keyUp")) {
+    update("meta", event.meta);
+  }
   if (event.kind.includes("Mouse") || event.kind === "mouseMove" || event.kind === "mouseWheel") {
     update("shift", Boolean(event.wparam & 0x0004));
     update("control", Boolean(event.wparam & 0x0008));
+    if (event.meta !== undefined) {
+      update("alt", event.alt);
+      update("meta", event.meta);
+    }
   }
   return changed;
 }

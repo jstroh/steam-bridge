@@ -167,6 +167,15 @@ On disconnect, the `controller-disconnected` event's `releasedController`
 contains neutral values and release edges for held actions. Clear gameplay
 intent on disconnect/focus loss rather than keeping the last nonzero movement.
 
+With the matching native addon, Steam Input connection, disconnection,
+configuration and gamepad slot callbacks share a delivery queue. A disconnect
+followed immediately by a connection for the same handle reaches JavaScript
+in that order, even within one callback pump. This orders the start of each
+delivery, not the completion of asynchronous handlers. Disconnect the returned
+handles when finished. A new listener receives only subsequent notifications.
+Use the JavaScript and native files from the same package. An older addon
+without the shared queue cannot guarantee ordering across event types.
+
 Native device notifications can arrive before the polling list changes.
 A newly announced controller stays connected while waiting for its first
 sample. After a disconnect, the session ignores stale samples for that handle

@@ -6,7 +6,7 @@ use crate::{
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine as _;
 use napi::bindgen_prelude::{
-    BigInt, Buffer, Env, Error, Function, PromiseRaw, Status, ToNapiValue,
+    BigInt, Buffer, Env, Error, FnArgs, Function, PromiseRaw, Status, ToNapiValue,
 };
 use napi::threadsafe_function::{ThreadsafeFunction, ThreadsafeFunctionCallMode};
 use napi_derive::napi;
@@ -16101,6 +16101,75 @@ pub fn user_set_duration_control_online_state(online_state: u32) -> Result<bool,
             duration_control_online_state_from_u32(online_state)?,
         )
     })
+}
+
+type SteamInputCallbackQueue =
+    ThreadsafeFunction<(u32, Value), (), FnArgs<(u32, Value)>, Status, false>;
+
+#[napi]
+pub struct SteamInputCallbackDispatcher {
+    queue: Option<Arc<SteamInputCallbackQueue>>,
+    registrations: HashMap<u32, crate::state::CallbackRegistration>,
+}
+
+#[napi(js_name = "createSteamInputCallbackDispatcher")]
+pub fn create_steam_input_callback_dispatcher(
+    #[napi(ts_arg_type = "(token: number, value: any) => void")] handler: Function<
+        '_,
+        FnArgs<(u32, Value)>,
+        (),
+    >,
+) -> Result<SteamInputCallbackDispatcher, Error> {
+    let queue = handler
+        .build_threadsafe_function::<(u32, Value)>()
+        .build_callback(|ctx| Ok(FnArgs::from(ctx.value)))?;
+    Ok(SteamInputCallbackDispatcher {
+        queue: Some(Arc::new(queue)),
+        registrations: HashMap::new(),
+    })
+}
+
+#[napi]
+impl SteamInputCallbackDispatcher {
+    #[napi]
+    pub fn register(&mut self, callback: i32, token: u32) -> Result<(), Error> {
+        if !matches!(
+            callback,
+            CALLBACK_STEAM_INPUT_DEVICE_CONNECTED
+                | CALLBACK_STEAM_INPUT_DEVICE_DISCONNECTED
+                | CALLBACK_STEAM_INPUT_CONFIGURATION_LOADED
+                | CALLBACK_STEAM_INPUT_GAMEPAD_SLOT_CHANGE
+        ) {
+            return Err(Error::from_reason("Expected a Steam Input device callback"));
+        }
+        if self.registrations.contains_key(&token) {
+            return Err(Error::from_reason("Duplicate Steam Input callback token"));
+        }
+        let queue = self
+            .queue
+            .clone()
+            .ok_or_else(|| Error::from_reason("Steam Input callback dispatcher is closed"))?;
+        let callback_id = callback_id_from_compat(callback)?;
+        let _dispatch = crate::state::lock_manual_dispatch(crate::state::CallbackDomain::Client);
+        crate::state::ensure_initialized()?;
+        let registration = crate::state::register_callback(callback_id, move |param| {
+            let value = unsafe { callback_to_json(callback, param) };
+            queue.call((token, value), ThreadsafeFunctionCallMode::NonBlocking);
+        });
+        self.registrations.insert(token, registration);
+        Ok(())
+    }
+
+    #[napi]
+    pub fn disconnect(&mut self, token: u32) {
+        self.registrations.remove(&token);
+    }
+
+    #[napi]
+    pub fn close(&mut self) {
+        self.registrations.clear();
+        self.queue = None;
+    }
 }
 
 #[napi(js_name = "registerSteamCallback")]

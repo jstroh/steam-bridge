@@ -1,6 +1,6 @@
 # Current Work Checkpoint
 
-Last reviewed: 2027-01-01 UTC
+Last reviewed: 2027-01-02 UTC
 
 This is the replace-in-place recovery checkpoint described in
 [`AGENTS.md`](../../AGENTS.md). Earlier checkpoints, from the 2026-07 release
@@ -12,11 +12,37 @@ Standing architecture decisions live in the
 
 ## Active goal
 
-Prepare 0.4.23 locally for Linux runtime compatibility. The package versions
-and lockfile agree. The release verifier requires a successful `ldd -r`
-scan before accepting unresolved Node-API imports. A regression test covers
-failed scans, partial output and missing non-Node symbols. The local checks
-do not establish hosted CI, signing, live Steam acceptance or publication.
+Check device callback order during rapid reconnects with the matching
+native addon and JavaScript package. The [offline probe](test-findings-ledger.md#steam-input-device-order-001--settled)
+reproduced out-of-order delivery with independent queues. One queue per
+active set of client device listeners preserves native dispatch order.
+The [regression tests](../../tests/steam-bridge.test.cjs) cover registration,
+shutdown, listener isolation and stale controller polls. Physical device
+timing and signed cross-platform packages still need verification.
+
+### Linux keyboard recovery
+
+Qualify Linux X11 keyboard recovery independently of the signed 0.4.23
+build. The host compares tracked keys with server state on focus return.
+It releases tracked keys that went up in another window and suppresses
+repeats of keys first pressed there. The Electron forwarder keeps Super
+on shortcuts and refreshes Alt and Super on pointer events.
+
+On Debian 11 with a virtual X11 display, four of four deliberate presses
+worked after switching windows. Seven shortcuts with an extra Super
+modifier stayed blocked. Four exact shortcuts worked after release.
+Two keys held before returning generated zero unintended inputs and
+one action each after a fresh press. All 30 Linux surface tests passed.
+The production addon loaded separately. The behavior checks used a test
+host. Live Steam and device checks remain open.
+See [input findings](test-findings-ledger.md#linux-keyboard-and-controller-input).
+
+The signed [0.4.23](https://github.com/jstroh/steam-bridge/tree/v0.4.23)
+at `551d15ba` passed all nine [main CI jobs](https://github.com/jstroh/steam-bridge/actions/runs/53208183684)
+before tagging and all five [release jobs](https://github.com/jstroh/steam-bridge/actions/runs/53209686633).
+Windows verified the signed addon and timestamp. The Linux package loaded on
+Debian 11. The verifier now rejects incomplete or failed `ldd -r` scans.
+npm publication and live qualification are still pending.
 
 Keep the signed [0.4.22](https://github.com/jstroh/steam-bridge/tree/v0.4.22)
 at `f50bfcf8` intact for qualification. [Main CI](https://github.com/jstroh/steam-bridge/actions/runs/53059355517)
@@ -25,11 +51,12 @@ passed nine jobs and the [release workflow](https://github.com/jstroh/steam-brid
 passed five. Windows verified the signed addon and timestamp. The resulting
 package is still pending live checks and npm publication.
 
-The next development lock selects tar 8.2.4 for both the packaging tools and
-the [node-gyp adapter](../../vendor/gyp-tar/index.cjs). With Node 22.22.2
-and npm 12.2.3 on macOS arm64, the engine-strict install, full npm audit,
-16 packaging policy tests, 628 JavaScript tests and package smoke passed.
-The Linux dependency change below also needs CI and native session testing.
+The development lock uses tar 8.2.5 in the packaging tools and the
+[node-gyp adapter](../../vendor/gyp-tar/index.cjs). Node 22.22.2 and npm
+12.2.3 on macOS arm64 passed the engine-strict install with scripts disabled,
+npm audit, 636 JavaScript tests and package smoke. The consumer package
+dry run produced the same contents as the build using tar 8.2.4. The Linux
+dependency change below still needs CI and native session testing.
 
 The earlier [0.4.21](https://github.com/jstroh/steam-bridge/tree/v0.4.21)
 package at `1efb582` remains a separate signed reference. Its

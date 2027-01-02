@@ -1858,6 +1858,7 @@ export interface NativeOverlayInputEvent {
   shift: boolean;
   control: boolean;
   alt: boolean;
+  meta?: boolean;
   /** Lock-key toggle state when supplied by the native host. */
   capsLock?: boolean;
   numLock?: boolean;
@@ -9934,13 +9935,96 @@ export function onSteamServersDisconnected(handler: (event: SteamServersDisconne
   });
 }
 
+interface SteamInputDeviceCallbacks {
+  dispatcher: ReturnType<NativeBinding["createSteamInputCallbackDispatcher"]>;
+  listeners: Map<number, (event: unknown) => void>;
+  nextToken: number;
+}
+
+function closeSteamInputDeviceCallbacks(): void {
+  const state = getSteamClientProcessLifecycleState();
+  const current = state.inputDeviceCallbacks;
+  state.inputDeviceCallbacks = undefined;
+  current?.listeners.clear();
+  current?.dispatcher.close();
+}
+
+function registerSteamInputDeviceCallback(
+  binding: NativeBinding,
+  callbackId: number,
+  handler: (event: unknown) => void
+): CallbackHandle {
+  const state = getSteamClientProcessLifecycleState();
+  if (!state.inputDeviceCallbacks) {
+    const listeners = new Map<number, (event: unknown) => void>();
+    const dispatcher = binding.createSteamInputCallbackDispatcher((token, event) => {
+      const listener = listeners.get(token);
+      if (!listener) return;
+      try {
+        const result: unknown = listener(event);
+        if (result && (typeof result === "object" || typeof result === "function") && "then" in result) {
+          Promise.resolve(result).catch((error: unknown) => {
+            emitSteamInputListenerWarning(
+              "Steam Input device listener rejected",
+              "STEAM_INPUT_DEVICE_LISTENER_FAILED",
+              error
+            );
+          });
+        }
+      } catch (error) {
+        emitSteamInputListenerWarning(
+          "Steam Input device listener failed",
+          "STEAM_INPUT_DEVICE_LISTENER_FAILED",
+          error
+        );
+      }
+    });
+    state.inputDeviceCallbacks = { dispatcher, listeners, nextToken: 1 };
+  }
+
+  const current = state.inputDeviceCallbacks;
+  if (current.nextToken > 0xffffffff) {
+    throw new RangeError("Steam Input device callback token limit reached");
+  }
+  const token = current.nextToken++;
+  current.listeners.set(token, (event) => handler(normalizeCallbackEvent(callbackId, event)));
+  try {
+    current.dispatcher.register(callbackId, token);
+  } catch (error) {
+    current.listeners.delete(token);
+    if (current.listeners.size === 0) closeSteamInputDeviceCallbacks();
+    throw error;
+  }
+
+  return {
+    disconnect(): void {
+      if (!current.listeners.delete(token)) return;
+      try {
+        current.dispatcher.disconnect(token);
+      } finally {
+        if (current.listeners.size === 0) closeSteamInputDeviceCallbacks();
+      }
+    }
+  };
+}
+
 export function onSteamCallback(
   steamCallback: SteamCallbackName | SteamCallbackId | number,
   handler: (event: unknown) => void
 ): CallbackHandle {
   const callbackId = resolveSteamCallbackId(steamCallback);
+  const binding = native();
+  if (
+    (callbackId === SteamCallback.SteamInputDeviceConnected ||
+      callbackId === SteamCallback.SteamInputDeviceDisconnected ||
+      callbackId === SteamCallback.SteamInputConfigurationLoaded ||
+      callbackId === SteamCallback.SteamInputGamepadSlotChange) &&
+    typeof binding.createSteamInputCallbackDispatcher === "function"
+  ) {
+    return registerSteamInputDeviceCallback(binding, callbackId, handler);
+  }
   return connectNativeCallback(
-    (deliver) => native().registerSteamCallback(callbackId, deliver),
+    (deliver) => binding.registerSteamCallback(callbackId, deliver),
     (event) => {
       handler(normalizeCallbackEvent(callbackId, event));
     }
@@ -10336,6 +10420,7 @@ function closeSteamBridgeJsResources(): unknown {
   let firstError: unknown;
   for (const closeInputResource of [
     () => activeSteamInputSession?.dispose(),
+    () => closeSteamInputDeviceCallbacks(),
     () => clearInputActionEventSubscribers(),
     () => forceReleaseSteamInputReferences()
   ]) {
@@ -13565,6 +13650,7 @@ export function startNativeOverlaySession(options: NativeOverlaySessionOptions =
         shift: source.shift === true,
         control: source.control === true,
         alt: source.alt === true,
+        ...(typeof source.meta === "boolean" ? { meta: source.meta } : {}),
         ...(typeof source.capsLock === "boolean" ? { capsLock: source.capsLock } : {}),
         ...(typeof source.numLock === "boolean" ? { numLock: source.numLock } : {}),
         clientWidth: Math.max(1, Number(source.clientWidth) || 1),
@@ -23768,25 +23854,25 @@ export const input = {
   onDeviceConnected(handler: (event: SteamInputDeviceConnectedEvent) => void): CallbackHandle {
     if (typeof handler !== "function") throw new TypeError("Steam Input device-connected handler must be a function");
     return onSteamCallback("SteamInputDeviceConnected", (event) => {
-      handler(event as SteamInputDeviceConnectedEvent);
+      return handler(event as SteamInputDeviceConnectedEvent);
     });
   },
   onDeviceDisconnected(handler: (event: SteamInputDeviceDisconnectedEvent) => void): CallbackHandle {
     if (typeof handler !== "function") throw new TypeError("Steam Input device-disconnected handler must be a function");
     return onSteamCallback("SteamInputDeviceDisconnected", (event) => {
-      handler(event as SteamInputDeviceDisconnectedEvent);
+      return handler(event as SteamInputDeviceDisconnectedEvent);
     });
   },
   onConfigurationLoaded(handler: (event: SteamInputConfigurationLoadedEvent) => void): CallbackHandle {
     if (typeof handler !== "function") throw new TypeError("Steam Input configuration-loaded handler must be a function");
     return onSteamCallback("SteamInputConfigurationLoaded", (event) => {
-      handler(event as SteamInputConfigurationLoadedEvent);
+      return handler(event as SteamInputConfigurationLoadedEvent);
     });
   },
   onGamepadSlotChange(handler: (event: SteamInputGamepadSlotChangeEvent) => void): CallbackHandle {
     if (typeof handler !== "function") throw new TypeError("Steam Input gamepad-slot handler must be a function");
     return onSteamCallback("SteamInputGamepadSlotChange", (event) => {
-      handler(event as SteamInputGamepadSlotChangeEvent);
+      return handler(event as SteamInputGamepadSlotChangeEvent);
     });
   },
   registerActionEventCallback(
@@ -27309,6 +27395,7 @@ const STEAM_CLIENT_PROCESS_LIFECYCLE_STATE = Symbol.for(
 );
 
 interface SteamClientProcessLifecycleState {
+  inputDeviceCallbacks?: SteamInputDeviceCallbacks;
   pendingNativeOperations: number;
 }
 
@@ -33540,11 +33627,17 @@ function cloneInputActionEvent(event: InputActionEvent): InputActionEvent {
 }
 
 function emitSteamInputListenerWarning(codePrefix: string, code: string, error: unknown): void {
-  const cause = error instanceof Error ? error : new Error(String(error));
-  process.emitWarning(`${codePrefix}: ${cause.message}`, {
-    code,
-    detail: cause.stack
-  });
+  let message: string;
+  let detail: string | undefined;
+  try {
+    const cause = error instanceof Error ? error : new Error(String(error));
+    message = `${codePrefix}: ${cause.message}`;
+    const stack = cause.stack;
+    if (typeof stack === "string") detail = stack;
+  } catch {
+    message = `${codePrefix}: unreadable listener error`;
+  }
+  process.emitWarning(message, { code, detail });
 }
 
 function assertNoActiveSteamInputSessionFrameAdvance(operation: string): void {

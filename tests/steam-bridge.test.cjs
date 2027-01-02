@@ -14633,8 +14633,9 @@ test("Linux standalone input commit is focus-confirmed, bounded, and cancellatio
     /apply_host_input_mode\([\s\S]*?false,\s*\)/,
     "only the confirmed commit opens the standalone XFixes input shape"
   );
+  const linuxHost = linuxSource.replace(/^    #\[cfg\(test\)\]\r?\n    mod tests \{\r?\n[\s\S]*?^    \}\r?$/m, "");
   assert.doesNotMatch(
-    linuxSource,
+    linuxHost,
     /XSetInputFocus/,
     "generic-WM activation must remain compositor-mediated"
   );
@@ -26276,6 +26277,25 @@ test("native overlay session uploads Windows frames synchronously and coalesces 
   );
 });
 
+test("native overlay session preserves only boolean Super snapshots on key events", (t) => {
+  setProcessPlatformForTest(t, "linux");
+  const { fake } = createFrameDrivenPumpTestNative();
+  const received = [];
+  const events = [true, false, "false", 1, null, undefined].map(meta => ({
+    kind: "keyDown", message: 2, wparam: 0x7a, meta, clientWidth: 800, clientHeight: 600
+  }));
+  fake.drainNativeOverlayHostInputEventsJson = () => JSON.stringify(events.splice(0));
+  const steam = loadSteamWithFakeNative(fake);
+  t.after(clearSteamBridgeCache);
+  const session = steam.overlay.startNativeOverlaySession({
+    pumpIntervalMs: 10000,
+    onInputEvent(event) { received.push(Object.hasOwn(event, "meta") ? event.meta : "absent"); }
+  });
+  t.after(() => session.close());
+  session.pump();
+  assert.deepEqual(received, [true, false, "absent", "absent", "absent", "absent"]);
+});
+
 test("native overlay session dispatches captured close input before a terminal native pump error", (t) => {
   setProcessPlatformForTest(t, "linux");
 
@@ -32538,6 +32558,190 @@ test("SteamInputSession rejects mixed automatic and explicit frame ownership", (
   assert.throws(() => steam.input.runFrame(), /while a SteamInputSession is active/);
   assert.throws(() => steam.input.getControllers(), /while a SteamInputSession is active/);
   session.dispose();
+});
+
+function queuedSteamInputNative() {
+  const dispatchers = [];
+  const fake = createFakeNative({
+    createSteamInputCallbackDispatcher(deliver) {
+      const registrations = new Map();
+      const queue = [];
+      const dispatcher = {
+        closed: false,
+        register(callback, token) {
+          assert.equal(this.closed, false);
+          assert.equal(registrations.has(token), false);
+          if (callback === fake.failCallback) throw new Error("device registration failed");
+          registrations.set(token, callback);
+        },
+        enqueue(callback, event) {
+          for (const [token, id] of registrations) {
+            if (id === callback) queue.push(() => deliver(token, { ...event }));
+          }
+        },
+        flush() {
+          for (const run of queue.splice(0)) run();
+        },
+        disconnect(token) {
+          assert.equal(registrations.delete(token), true);
+        },
+        close() {
+          assert.equal(this.closed, false);
+          this.closed = true;
+          registrations.clear();
+        }
+      };
+      dispatchers.push(dispatcher);
+      return dispatcher;
+    }
+  });
+  return { fake, dispatchers };
+}
+
+test("Steam Input device callbacks use one ordered queue across native registrations", (t) => {
+  const { fake, dispatchers } = queuedSteamInputNative();
+  const steam = loadSteamWithFakeNative(fake);
+  t.after(clearSteamBridgeCache);
+  const events = [];
+  const handles = [
+    steam.input.onDeviceConnected((e) => events.push(["connect", e.connectedDeviceHandle])),
+    steam.callback.register(2802, (e) => events.push(["disconnect", e.disconnectedDeviceHandle])),
+    steam.onSteamCallback("SteamInputConfigurationLoaded", (e) => events.push(["config", e.deviceHandle])),
+    steam.input.onGamepadSlotChange((e) => events.push(["slot", e.newGamepadSlot]))
+  ];
+  assert.equal(dispatchers.length, 1);
+  const queue = dispatchers[0];
+  queue.enqueue(2802, { disconnected_device_handle: "123" });
+  queue.enqueue(2804, { device_handle: "123", new_gamepad_slot: 1 });
+  queue.enqueue(2801, { connected_device_handle: "123" });
+  queue.enqueue(2803, { device_handle: "123" });
+  handles.push(steam.input.onDeviceConnected(() => events.push(["late"])));
+  queue.flush();
+  assert.deepEqual(events, [["disconnect", 123n], ["slot", 1], ["connect", 123n], ["config", 123n]]);
+  events.length = 0;
+  queue.enqueue(2801, { connected_device_handle: "456" });
+  queue.enqueue(2802, { disconnected_device_handle: "456" });
+  handles[0].disconnect();
+  handles[0].disconnect();
+  queue.flush();
+  assert.deepEqual(events, [["late"], ["disconnect", 456n]]);
+  assert.equal(queue.closed, false);
+  for (const handle of handles) handle.disconnect();
+  assert.equal(queue.closed, true);
+});
+
+test("Steam Input device callbacks retire failed and closed queues without replaying pending events", (t) => {
+  const { fake, dispatchers } = queuedSteamInputNative();
+  const steam = loadSteamWithFakeNative(fake);
+  t.after(clearSteamBridgeCache);
+  const definition = steam.defineSteamInput({ actionSets: { gameplay: "gameplay" }, digital: {}, analog: {} });
+  for (const callback of [2801, 2802]) {
+    fake.failCallback = callback;
+    const session = steam.input.createSession({ definition });
+    assert.throws(() => session.start(), /device registration failed/);
+    assert.equal(dispatchers.at(-1).closed, true);
+  }
+  fake.failCallback = undefined;
+  const received = [];
+  const old = steam.input.onDeviceConnected(() => received.push("old"));
+  const before = dispatchers.at(-1);
+  before.enqueue(2801, { connected_device_handle: "123" });
+  steam.shutdown();
+  assert.equal(before.closed, true);
+  const current = steam.input.onDeviceConnected((e) => received.push(e.connectedDeviceHandle));
+  old.disconnect();
+  before.flush();
+  const after = dispatchers.at(-1);
+  after.enqueue(2801, { connected_device_handle: "456" });
+  after.flush();
+  current.disconnect();
+  assert.deepEqual(received, [456n]);
+  assert.equal(dispatchers.length, 4);
+});
+
+test("Steam Input device callbacks share a queue across module reloads and retire it on reinit", (t) => {
+  const { fake, dispatchers } = queuedSteamInputNative();
+  const first = loadSteamWithFakeNative(fake);
+  t.after(() => {
+    first.shutdown();
+    clearSteamBridgeCache();
+  });
+  const received = [];
+  const old = first.input.onDeviceConnected(() => received.push("old"));
+  const second = loadSteamWithFakeNative(fake);
+  const other = second.input.onDeviceDisconnected(() => received.push("other"));
+  assert.equal(dispatchers.length, 1);
+  const [before] = dispatchers;
+  before.enqueue(2801, { connected_device_handle: "123" });
+  before.enqueue(2802, { disconnected_device_handle: "123" });
+  second.init(480);
+  assert.equal(before.closed, true);
+  const fresh = second.input.onDeviceConnected((e) => received.push(e.connectedDeviceHandle));
+  old.disconnect();
+  other.disconnect();
+  before.flush();
+  assert.equal(dispatchers.length, 2);
+  const after = dispatchers[1];
+  after.enqueue(2801, { connected_device_handle: "456" });
+  after.flush();
+  after.enqueue(2801, { connected_device_handle: "789" });
+  first.shutdown();
+  assert.equal(after.closed, true);
+  after.flush();
+  fresh.disconnect();
+  assert.deepEqual(received, [456n]);
+});
+
+test("Steam Input device callbacks isolate listener failures from later deliveries", async (t) => {
+  const { fake, dispatchers } = queuedSteamInputNative();
+  const steam = loadSteamWithFakeNative(fake);
+  t.after(clearSteamBridgeCache);
+  const warnings = [];
+  t.mock.method(process, "emitWarning", (_, options) => warnings.push(options.code));
+  const seen = [];
+  const handles = [
+    steam.input.onDeviceDisconnected(() => { throw new Error("disconnect"); }),
+    steam.input.onDeviceConnected(async () => { throw new Error("connect"); }),
+    steam.input.onDeviceDisconnected(() => { throw Object.create(null); }),
+    steam.input.onDeviceConnected(async () => { throw Object.create(null); }),
+    steam.input.onDeviceConnected((e) => seen.push(e.connectedDeviceHandle))
+  ];
+  const [queue] = dispatchers;
+  queue.enqueue(2802, { disconnected_device_handle: "123" });
+  queue.enqueue(2801, { connected_device_handle: "123" });
+  queue.flush();
+  await Promise.resolve();
+  assert.deepEqual(seen, [123n]);
+  assert.deepEqual(warnings, Array(4).fill("STEAM_INPUT_DEVICE_LISTENER_FAILED"));
+  for (const handle of handles) handle.disconnect();
+});
+
+test("SteamInputSession restores a rapidly reconnected handle and excludes a final disconnect", (t) => {
+  const { fake, dispatchers } = queuedSteamInputNative();
+  const steam = loadSteamWithFakeNative(fake);
+  t.after(clearSteamBridgeCache);
+  const session = steam.input.createSession({
+    definition: steam.defineSteamInput({
+      actionSets: { gameplay: "gameplay" },
+      digital: { jump: "jump" },
+      analog: { move: "move" }
+    })
+  }).start();
+  t.after(() => session.dispose());
+  const events = [];
+  session.on("controller-disconnected", () => events.push("disconnect"));
+  session.on("controller-connected", () => events.push("connect"));
+  assert.equal(session.update().primaryController.handle, 123n);
+  const [queue] = dispatchers;
+  queue.enqueue(2802, { disconnected_device_handle: "123" });
+  queue.enqueue(2801, { connected_device_handle: "123" });
+  queue.flush();
+  assert.equal(session.update().primaryController.handle, 123n);
+  queue.enqueue(2801, { connected_device_handle: "123" });
+  queue.enqueue(2802, { disconnected_device_handle: "123" });
+  queue.flush();
+  assert.equal(session.update().primaryController, null);
+  assert.deepEqual(events, ["connect", "disconnect", "connect", "disconnect"]);
 });
 
 test("SteamInputSession rolls back callbacks and native ownership when startup fails partway", (t) => {

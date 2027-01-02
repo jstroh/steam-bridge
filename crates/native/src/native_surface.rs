@@ -7425,6 +7425,9 @@ mod linux {
         detectable_auto_repeat: bool,
         xkb_event_base: Option<c_int>,
         extended_function_keys: [u8; 256],
+        super_modifier_mask: c_uint,
+        awaiting_focus_keymap: bool,
+        focus_keys: LinuxFocusKeys,
         pressed_keycodes: [u64; 4],
         pressed_virtual_keys: [u8; 256],
         client_state_cache_active: bool,
@@ -7442,6 +7445,8 @@ mod linux {
         shift: bool,
         control: bool,
         alt: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        meta: Option<bool>,
         x: Option<i32>,
         y: Option<i32>,
         delta_x: Option<i32>,
@@ -7603,11 +7608,13 @@ mod linux {
             while (surface.xlib_dispatch.pending)(surface.display) > 0 {
                 let mut event: xlib::XEvent = mem::MaybeUninit::uninit().assume_init();
                 (surface.xlib_dispatch.next_event)(surface.display, &mut event);
+                let after_focus = mem::take(&mut surface.awaiting_focus_keymap);
                 if refresh_linux_keyboard_mapping(
                     &surface.xlib,
                     surface.display,
                     surface.xkb_event_base,
                     &mut surface.extended_function_keys,
+                    &mut surface.super_modifier_mask,
                     &event,
                 ) {
                     continue;
@@ -7635,7 +7642,7 @@ mod linux {
                         configure.height,
                     );
                 } else {
-                    record_linux_input_event(surface, &event);
+                    record_linux_input_event(surface, &event, after_focus);
                 }
             }
             surface.client_state_cache_active = false;
@@ -8586,6 +8593,7 @@ mod linux {
         let detectable_auto_repeat = detectable_auto_repeat_supported != 0;
         let xkb_event_base = select_keyboard_mapping_events(&xlib, display);
         let extended_function_keys = extended_function_keys_from_display(&xlib, display);
+        let super_modifier_mask = linux_super_modifier_mask(&xlib, display);
         if managed_host && !application_host {
             let Some(xfixes) = xfixes.as_ref() else {
                 (xlib.XCloseDisplay)(display);
@@ -8746,6 +8754,7 @@ mod linux {
             | xlib::ButtonReleaseMask
             | xlib::PointerMotionMask
             | xlib::FocusChangeMask
+            | xlib::KeymapStateMask
             | xlib::EnterWindowMask
             | xlib::LeaveWindowMask;
 
@@ -8966,6 +8975,9 @@ mod linux {
             detectable_auto_repeat,
             xkb_event_base,
             extended_function_keys,
+            super_modifier_mask,
+            awaiting_focus_keymap: false,
+            focus_keys: LinuxFocusKeys::default(),
             pressed_keycodes: [0; 4],
             pressed_virtual_keys: [0; 256],
             client_state_cache_active: false,
@@ -9134,7 +9146,11 @@ mod linux {
         }
     }
 
-    unsafe fn record_linux_input_event(surface: &mut NativeSurface, event: &xlib::XEvent) {
+    unsafe fn record_linux_input_event(
+        surface: &mut NativeSurface,
+        event: &xlib::XEvent,
+        after_focus: bool,
+    ) {
         let event_type = event.get_type();
         match event_type {
             xlib::MotionNotify => {
@@ -9203,6 +9219,13 @@ mod linux {
                 if key.window != surface.window {
                     return;
                 }
+                if surface.focus_keys.suppress(
+                    &key,
+                    event_type == xlib::KeyPress,
+                    surface.detectable_auto_repeat,
+                ) {
+                    return;
+                }
                 let shift = key.state & xlib::ShiftMask != 0;
                 let control = key.state & xlib::ControlMask != 0;
                 let alt = key.state & xlib::Mod1Mask != 0;
@@ -9215,6 +9238,12 @@ mod linux {
                     key.keycode,
                     event_type == xlib::KeyPress,
                     resolved_virtual_key,
+                );
+                let meta = linux_super_active(
+                    &surface.pressed_virtual_keys,
+                    virtual_key,
+                    key.state,
+                    surface.super_modifier_mask,
                 );
                 let lparam =
                     if alt { 0x2000_0000 } else { 0 } | if repeat { 0x4000_0000 } else { 0 };
@@ -9231,6 +9260,7 @@ mod linux {
                     shift,
                     control,
                     alt,
+                    meta: Some(meta),
                     x: None,
                     y: None,
                     delta_x: None,
@@ -9252,6 +9282,7 @@ mod linux {
                             shift,
                             control,
                             alt,
+                            meta: Some(meta),
                             x: None,
                             y: None,
                             delta_x: None,
@@ -9264,11 +9295,48 @@ mod linux {
                     }
                 }
             }
+            xlib::KeymapNotify if after_focus => {
+                let map = event.keymap;
+                if map.send_event != xlib::False {
+                    return;
+                }
+                let (client_width, client_height, minimized) = linux_client_state(surface);
+                let captured_at_ms = linux_now_ms();
+                surface
+                    .focus_keys
+                    .reconcile(&surface.pressed_keycodes, &map.key_vector);
+                released_linux_keys_on_focus(
+                    &mut surface.pressed_keycodes,
+                    &mut surface.pressed_virtual_keys,
+                    &map.key_vector,
+                    |wparam| {
+                        push_linux_input_event(LinuxInputEvent {
+                            kind: "keyUp",
+                            captured_at_ms,
+                            message: xlib::KeymapNotify as u32,
+                            wparam,
+                            lparam: 0,
+                            shift: false,
+                            control: false,
+                            alt: false,
+                            meta: None,
+                            x: None,
+                            y: None,
+                            delta_x: None,
+                            delta_y: None,
+                            command_id: None,
+                            client_width,
+                            client_height,
+                            minimized,
+                        });
+                    },
+                );
+            }
             xlib::FocusIn | xlib::FocusOut => {
                 let focus = event.focus_change;
                 if focus.window == surface.window {
-                    surface.pressed_keycodes = [0; 4];
-                    surface.pressed_virtual_keys = [0; 256];
+                    surface.awaiting_focus_keymap =
+                        event_type == xlib::FocusIn && focus.send_event == xlib::False;
                     let (client_width, client_height, minimized) = linux_client_state(surface);
                     push_linux_input_event(LinuxInputEvent {
                         kind: if event_type == xlib::FocusIn {
@@ -9283,6 +9351,7 @@ mod linux {
                         shift: false,
                         control: false,
                         alt: false,
+                        meta: None,
                         x: None,
                         y: None,
                         delta_x: None,
@@ -9322,6 +9391,7 @@ mod linux {
                         shift: false,
                         control: false,
                         alt: false,
+                        meta: None,
                         x: None,
                         y: None,
                         delta_x: None,
@@ -9357,6 +9427,12 @@ mod linux {
             shift: state & xlib::ShiftMask != 0,
             control: state & xlib::ControlMask != 0,
             alt: state & xlib::Mod1Mask != 0,
+            meta: Some(linux_super_active(
+                &surface.pressed_virtual_keys,
+                0,
+                state,
+                surface.super_modifier_mask,
+            )),
             x: Some(x),
             y: Some(y),
             delta_x,
@@ -9408,6 +9484,7 @@ mod linux {
             shift: false,
             control: false,
             alt: false,
+            meta: None,
             x: None,
             y: None,
             delta_x: None,
@@ -9544,6 +9621,79 @@ mod linux {
         matches!(symbol as c_uint, keysym::XK_KP_Home..=keysym::XK_KP_Delete)
     }
 
+    #[derive(Default)]
+    struct LinuxFocusKeys {
+        held_elsewhere: [u8; 32],
+        legacy_release: Option<(c_uint, xlib::Time)>,
+    }
+
+    impl LinuxFocusKeys {
+        fn reconcile(&mut self, pressed: &[u64; 4], key_vector: &[c_char; 32]) {
+            self.legacy_release = None;
+            for (i, bits) in self.held_elsewhere.iter_mut().enumerate() {
+                *bits = key_vector[i] as u8 & !pressed[i / 8].to_le_bytes()[i % 8];
+            }
+        }
+
+        fn suppress(&mut self, key: &xlib::XKeyEvent, press: bool, detectable: bool) -> bool {
+            let pending = self.legacy_release.take();
+            let Some(bits) = self.held_elsewhere.get_mut(key.keycode as usize / 8) else {
+                return false;
+            };
+            let mask = 1 << (key.keycode % 8);
+            let edge = (key.keycode, key.time);
+            if press && pending == Some(edge) && key.send_event == xlib::False {
+                *bits |= mask;
+            }
+            if *bits & mask == 0 {
+                return false;
+            }
+            if press || key.send_event != xlib::False {
+                return true;
+            }
+            *bits &= !mask;
+            if !detectable {
+                self.legacy_release = Some(edge);
+            }
+            true
+        }
+    }
+
+    fn released_linux_keys_on_focus(
+        pressed: &mut [u64; 4],
+        virtual_keys: &mut [u8; 256],
+        key_vector: &[c_char; 32],
+        mut release: impl FnMut(u64),
+    ) {
+        let mut released = [0u64; 4];
+        let mut held = [0u64; 4];
+        for (word, keys) in pressed.iter_mut().enumerate() {
+            let mut tracked = *keys;
+            while tracked != 0 {
+                let bit = tracked.trailing_zeros() as usize;
+                tracked &= tracked - 1;
+                let code = word * 64 + bit;
+                let vk = virtual_keys[code] as usize;
+                if key_vector[code / 8] as u8 & (1 << (code % 8)) != 0 {
+                    held[vk / 64] |= 1 << (vk % 64);
+                } else {
+                    *keys &= !(1 << bit);
+                    virtual_keys[code] = 0;
+                    if vk != 0 {
+                        released[vk / 64] |= 1 << (vk % 64);
+                    }
+                }
+            }
+        }
+        for (word, keys) in released.iter().enumerate() {
+            let mut missing = keys & !held[word];
+            while missing != 0 {
+                release(word as u64 * 64 + u64::from(missing.trailing_zeros()));
+                missing &= missing - 1;
+            }
+        }
+    }
+
     fn record_linux_key_transition(
         pressed: &mut [u64; 4],
         virtual_keys: &mut [u8; 256],
@@ -9619,11 +9769,40 @@ mod linux {
         ((xlib.XkbSelectEvents)(display, XKB_USE_CORE_KBD, mask, mask) != 0).then_some(event_base)
     }
 
+    unsafe fn linux_super_modifier_mask(xlib: &xlib::Xlib, display: *mut xlib::Display) -> c_uint {
+        super_modifiers(|symbol| (xlib.XkbKeysymToModifiers)(display, symbol.into()))
+    }
+
+    fn super_modifiers(mask: impl Fn(u32) -> c_uint) -> c_uint {
+        let shared = xlib::ShiftMask
+            | xlib::LockMask
+            | xlib::ControlMask
+            | xlib::Mod1Mask
+            | mask(keysym::XK_Num_Lock)
+            | mask(keysym::XK_Scroll_Lock)
+            | mask(keysym::XK_Mode_switch)
+            | mask(keysym::XK_ISO_Level3_Shift)
+            | mask(keysym::XK_ISO_Level5_Shift);
+        (mask(keysym::XK_Super_L) | mask(keysym::XK_Super_R)) & !shared
+    }
+
+    fn linux_super_active(
+        virtual_keys: &[u8; 256],
+        virtual_key: u64,
+        state: c_uint,
+        mask: c_uint,
+    ) -> bool {
+        (!matches!(virtual_key, 0x5B | 0x5C) && state & mask != 0)
+            || virtual_keys.contains(&0x5B)
+            || virtual_keys.contains(&0x5C)
+    }
+
     unsafe fn refresh_linux_keyboard_mapping(
         xlib: &xlib::Xlib,
         display: *mut xlib::Display,
         xkb_event_base: Option<c_int>,
         extended_function_keys: &mut [u8; 256],
+        super_modifier_mask: &mut c_uint,
         event: &xlib::XEvent,
     ) -> bool {
         if event.get_type() == xlib::MappingNotify {
@@ -9631,6 +9810,12 @@ mod linux {
             (xlib.XRefreshKeyboardMapping)(&mut mapping);
             if mapping.request == xlib::MappingKeyboard {
                 *extended_function_keys = extended_function_keys_from_display(xlib, display);
+            }
+            if matches!(
+                mapping.request,
+                xlib::MappingKeyboard | xlib::MappingModifier
+            ) {
+                *super_modifier_mask = linux_super_modifier_mask(xlib, display);
             }
             return true;
         }
@@ -9647,6 +9832,7 @@ mod linux {
             _ => return true,
         }
         *extended_function_keys = extended_function_keys_from_display(xlib, display);
+        *super_modifier_mask = linux_super_modifier_mask(xlib, display);
         true
     }
 
@@ -11260,6 +11446,100 @@ void main() {
         use std::ptr;
 
         #[test]
+        fn focus_quarantines_only_unobserved_keys_until_their_actual_release() {
+            let mut focus = super::LinuxFocusKeys::default();
+            let mut map = [0; 32];
+            for code in [37, 63, 64, 75, 191, 255] {
+                map[code / 8] |= (1u8 << (code % 8)) as std::os::raw::c_char;
+            }
+            focus.reconcile(&[1 << 63, 1, 0, 0], &map);
+            let mut key: xlib::XKeyEvent = unsafe { std::mem::zeroed() };
+            for code in [63, 64, 74, 256] {
+                key.keycode = code;
+                assert!(!focus.suppress(&key, true, true));
+            }
+            for code in [75, 191, 255] {
+                key.keycode = code;
+                assert!(focus.suppress(&key, true, true));
+                key.send_event = xlib::True;
+                assert!(focus.suppress(&key, false, true));
+                key.send_event = xlib::False;
+                assert!(focus.suppress(&key, true, true));
+                assert!(focus.suppress(&key, false, true));
+                assert!(!focus.suppress(&key, true, true));
+            }
+            key.keycode = 37;
+            assert!(focus.suppress(&key, true, true));
+            assert!(focus.suppress(&key, false, true));
+            assert!(!focus.suppress(&key, true, true));
+
+            focus.reconcile(&[0; 4], &map);
+            key.keycode = 75;
+            assert!(focus.suppress(&key, false, false));
+            assert!(focus.suppress(&key, true, false));
+            assert!(focus.suppress(&key, false, false));
+            key.time += 1;
+            assert!(!focus.suppress(&key, true, false));
+            focus.reconcile(&[0; 4], &[0; 32]);
+            key.keycode = 255;
+            assert!(!focus.suppress(&key, true, true));
+        }
+
+        #[test]
+        fn focus_keymap_only_releases_observed_keys_missing_at_return() {
+            let mut pressed = [0; 4];
+            let mut vk = [0; 256];
+            for (code, key) in [(37, 0xA2), (50, 0xA0), (75, 0x78), (191, 0x7C), (255, 0x87)] {
+                record_linux_key_transition(&mut pressed, &mut vk, code, true, key);
+            }
+            let mut map = [0; 32];
+            for code in [37, 50, 191, 223, 255] {
+                map[code / 8] |= (1u8 << (code % 8)) as std::os::raw::c_char;
+            }
+            let mut ups = Vec::new();
+            for _ in 0..2 {
+                super::released_linux_keys_on_focus(&mut pressed, &mut vk, &map, |key| {
+                    ups.push(key)
+                });
+            }
+            assert_eq!(ups, [0x78]);
+            for (code, expected) in [(37, 0xA2), (50, 0xA0), (191, 0x7C), (255, 0x87)] {
+                assert_eq!(
+                    record_linux_key_transition(&mut pressed, &mut vk, code, true, 0x41),
+                    (expected, true)
+                );
+            }
+            for code in [75, 223] {
+                assert_eq!(
+                    record_linux_key_transition(&mut pressed, &mut vk, code, true, 0x42),
+                    (0x42, false)
+                );
+            }
+        }
+
+        #[test]
+        fn focus_keymap_preserves_shared_shortcuts_until_the_last_key_releases() {
+            let mut pressed = [0; 4];
+            let mut vk = [0; 256];
+            for code in [63, 64, 128] {
+                record_linux_key_transition(&mut pressed, &mut vk, code, true, 0x74);
+            }
+            record_linux_key_transition(&mut pressed, &mut vk, 192, true, 0);
+            let mut map = [0; 32];
+            map[8] = 1;
+            let mut ups = Vec::new();
+            super::released_linux_keys_on_focus(&mut pressed, &mut vk, &map, |key| ups.push(key));
+            assert!(ups.is_empty());
+            assert_eq!(pressed, [0, 1, 0, 0]);
+            super::released_linux_keys_on_focus(&mut pressed, &mut vk, &[0; 32], |key| {
+                ups.push(key)
+            });
+            assert_eq!(ups, [0x74]);
+            assert_eq!(pressed, [0; 4]);
+            assert_eq!(vk, [0; 256]);
+        }
+
+        #[test]
         fn held_key_repeats_and_release_keep_the_original_mapping_until_the_next_press() {
             let mut pressed = [0; 4];
             let mut virtual_keys = [0; 256];
@@ -11295,6 +11575,38 @@ void main() {
                 record_linux_key_transition(&mut pressed, &mut virtual_keys, 256, true, 0),
                 (0, false)
             );
+        }
+
+        #[test]
+        fn super_ignores_shared_lock_and_layout_modifier_bits() {
+            let mask = super::super_modifiers(|key| match key {
+                keysym::XK_Super_L => xlib::Mod3Mask | xlib::Mod5Mask | xlib::ControlMask,
+                keysym::XK_Super_R => xlib::Mod4Mask | xlib::Mod2Mask,
+                keysym::XK_Scroll_Lock => xlib::Mod3Mask,
+                keysym::XK_Num_Lock => xlib::Mod2Mask,
+                keysym::XK_ISO_Level3_Shift => xlib::Mod5Mask,
+                _ => 0,
+            });
+            assert_eq!(mask, xlib::Mod4Mask);
+        }
+
+        #[test]
+        fn super_uses_mapped_state_and_tracked_edges_without_replaying_a_press() {
+            let mut held = [0; 256];
+            let mask = xlib::Mod3Mask;
+            let active =
+                |keys: &[u8; 256], vk, state| super::linux_super_active(keys, vk, state, mask);
+            assert!(active(&held, 0x7A, mask | xlib::ControlMask));
+            assert!(!active(&held, 0x7A, xlib::Mod4Mask | xlib::ShiftMask));
+            held[133] = 0x5B;
+            assert!(active(&held, 0x5B, 0));
+            assert!(active(&held, 0x74, 0));
+            held[134] = 0x5C;
+            held[133] = 0;
+            assert!(active(&held, 0x5B, mask));
+            held[134] = 0;
+            assert!(!active(&held, 0x5C, mask));
+            assert!(!active(&held, 0x74, 0));
         }
 
         #[test]
@@ -11364,16 +11676,21 @@ void main() {
                     (*keyboard).xkb_type = xkb_type;
                 }
                 let mut stale = [0xFF; 256];
+                let mut super_mask = u32::MAX;
                 assert!(unsafe {
                     refresh_linux_keyboard_mapping(
                         &xlib,
                         display,
                         Some(event_base),
                         &mut stale,
+                        &mut super_mask,
                         &event,
                     )
                 });
                 assert_eq!(stale, physical_keys);
+                assert_eq!(super_mask, unsafe {
+                    super::linux_super_modifier_mask(&xlib, display)
+                });
             }
             unsafe { (xlib.XCloseDisplay)(display) };
         }
@@ -11603,6 +11920,95 @@ void main() {
             );
             assert_eq!(of_kind(&events, "leftMouseUp", 0).len(), 1, "{events:?}");
 
+            if require_display {
+                let released = key_code(keysym::XK_F9);
+                let held = key_code(keysym::XK_F8);
+                let set_focus = |target| unsafe {
+                    (xlib.XSetInputFocus)(control, target, xlib::RevertToParent, xlib::CurrentTime);
+                    (xlib.XSync)(control, xlib::False);
+                };
+                set_focus(window);
+                collect(20, &mut events);
+                events.clear();
+                fake_key(held, true);
+                fake_key(released, true);
+                set_focus(0);
+                fake_key(released, false);
+                set_focus(window);
+                fake_key(released, true);
+                collect(30, &mut events);
+                fake_key(released, false);
+                fake_key(held, false);
+                collect(30, &mut events);
+                let edges: Vec<_> = events
+                    .iter()
+                    .filter(|event| event["wparam"] == 0x78)
+                    .map(|event| {
+                        (
+                            event["kind"].as_str().unwrap(),
+                            event["message"].as_i64().unwrap(),
+                            event["lparam"].as_i64().unwrap() & REPEAT,
+                        )
+                    })
+                    .collect();
+                assert_eq!(
+                    edges,
+                    [
+                        ("keyDown", i64::from(xlib::KeyPress), 0),
+                        ("keyUp", i64::from(xlib::KeymapNotify), 0),
+                        ("keyDown", i64::from(xlib::KeyPress), 0),
+                        ("keyUp", i64::from(xlib::KeyRelease), 0),
+                    ]
+                );
+                let ups = of_kind(&events, "keyUp", 0x77);
+                assert_eq!(ups.len(), 1);
+                assert_eq!(ups[0]["message"], xlib::KeyRelease);
+
+                events.clear();
+                set_focus(0);
+                fake_key(letter, true);
+                set_focus(window);
+                collect(1300, &mut events);
+                fake_key(letter, false);
+                collect(50, &mut events);
+                assert!(of_kind(&events, "keyDown", 0x41).is_empty(), "{events:?}");
+                assert!(of_kind(&events, "keyUp", 0x41).is_empty(), "{events:?}");
+                assert!(of_kind(&events, "char", u64::from(b'a')).is_empty());
+                fake_key(letter, true);
+                fake_key(letter, false);
+                collect(50, &mut events);
+                let downs = of_kind(&events, "keyDown", 0x41);
+                assert_eq!(downs.len(), 1, "{events:?}");
+                assert_eq!(downs[0]["lparam"].as_i64().unwrap() & REPEAT, 0);
+                assert_eq!(of_kind(&events, "char", u64::from(b'a')).len(), 1);
+                assert_eq!(of_kind(&events, "keyUp", 0x41).len(), 1);
+
+                let left = key_code(keysym::XK_Alt_L);
+                let right = key_code(keysym::XK_Alt_R);
+                let click = || unsafe {
+                    (xtest.XTestFakeButtonEvent)(control, 1, 1, 0);
+                    (xtest.XTestFakeButtonEvent)(control, 1, 0, 0);
+                    (xlib.XSync)(control, xlib::False);
+                };
+                events.clear();
+                set_focus(0);
+                fake_key(left, true);
+                set_focus(window);
+                fake_key(right, true);
+                fake_key(left, false);
+                click();
+                fake_key(right, false);
+                click();
+                collect(80, &mut events);
+                assert!(of_kind(&events, "keyUp", 0xA4).is_empty(), "{events:?}");
+                assert_eq!(of_kind(&events, "keyUp", 0xA5).len(), 1, "{events:?}");
+                let clicks = of_kind(&events, "leftMouseDown", 1);
+                assert_eq!(clicks.len(), 2, "{events:?}");
+                assert_eq!(clicks[0]["alt"], true);
+                assert_eq!(clicks[1]["alt"], false);
+                assert_eq!(clicks[1]["meta"], false);
+            }
+
             super::close();
             unsafe {
                 (xlib.XCloseDisplay)(control);
@@ -11676,12 +12082,43 @@ void main() {
                 xlib::Mod2Mask | xlib::ShiftMask,
             ] {
                 for event_type in [xlib::KeyPress, xlib::KeyRelease] {
-                    for (symbol, navigation, digit, text) in [
-                        (keysym::XK_KP_Home, 0x24, 0x67, b'7'),
-                        (keysym::XK_KP_Left, 0x25, 0x64, b'4'),
-                        (keysym::XK_KP_Delete, 0x2E, 0x6E, b'.'),
+                    for (symbol, numeric, navigation, digit, text) in [
+                        (keysym::XK_KP_Home, keysym::XK_KP_7, 0x24, 0x67, b'7'),
+                        (keysym::XK_KP_Left, keysym::XK_KP_4, 0x25, 0x64, b'4'),
+                        (
+                            keysym::XK_KP_Delete,
+                            keysym::XK_KP_Decimal,
+                            0x2E,
+                            0x6E,
+                            b'.',
+                        ),
                     ] {
-                        let expected = if state == xlib::Mod2Mask {
+                        let numeric_level = if state & xlib::ShiftMask == 0 {
+                            state == xlib::Mod2Mask
+                        } else {
+                            let mut resolved = 0;
+                            let mut consumed = 0;
+                            unsafe {
+                                let code =
+                                    (xlib.XKeysymToKeycode)(display, xlib::KeySym::from(symbol));
+                                assert_ne!(
+                                    (xlib.XkbLookupKeySym)(
+                                        display,
+                                        code,
+                                        state,
+                                        &mut consumed,
+                                        &mut resolved
+                                    ),
+                                    0
+                                );
+                            }
+                            assert!(
+                                resolved == xlib::KeySym::from(symbol)
+                                    || resolved == xlib::KeySym::from(numeric)
+                            );
+                            resolved == xlib::KeySym::from(numeric)
+                        };
+                        let expected = if numeric_level {
                             (digit, Some(u32::from(text)))
                         } else {
                             (navigation, None)

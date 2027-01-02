@@ -10,6 +10,12 @@ export interface NativeCallbackHandle {
   disconnect(): void;
 }
 
+interface NativeSteamInputCallbackDispatcher {
+  register(callback: number, token: number): void;
+  disconnect(token: number): void;
+  close(): void;
+}
+
 export interface NativeKWinWaylandOverlayGeometry {
   readonly x: number;
   readonly y: number;
@@ -1790,6 +1796,7 @@ export interface NativeBinding {
   utilsShowGamepadTextInput(inputMode: number, inputLineMode: number, description: string, maxCharacters: number, existingText?: string | null, timeoutSeconds?: number): Promise<string | null | undefined>;
   utilsShowFloatingGamepadTextInput(mode: number, x: number, y: number, width: number, height: number): boolean;
 
+  createSteamInputCallbackDispatcher(handler: (token: number, event: unknown) => void): NativeSteamInputCallbackDispatcher;
   registerSteamCallback(callback: number, handler: (event: unknown) => void): NativeCallbackHandle;
   registerGameServerSteamCallback(callback: number, handler: (event: unknown) => void): NativeCallbackHandle;
   registerRawSteamCallback(callbackBasePointer: bigint, callback: number): void;
